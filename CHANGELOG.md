@@ -5,6 +5,7 @@
 ## [0.5.0] — 2026-12-07
 
 ### Changed
+- The homepage and quickstart now show how to verify an AI-generated Terraform or OpenTofu plan locally with `readtheplan agent-gate`.
 - Project auto-discovery now routes content-identified Crossplane, AWS SAM, Serverless Framework,
   Jenkins JCasC, Pulumi preview, Azure What-If, and Carvel ytt/vendir/kbld/imgpkg/kapp inputs to
   their specialized analyzers instead of dropping them, requiring canonical filenames, or
@@ -23,6 +24,7 @@
   instead of repeatedly rescanning previously inspected content.
 
 ### Security
+- Project scans now bound file reads and analyze stable snapshots. Kubernetes input checks reject recursive aliases and excessively deep manifests.
 - Single-file plan analysis now reports invalid UTF-8 and excessive JSON nesting as input errors.
 - Updated site build dependencies to address advisories in brace-expansion, js-yaml, markdown-it and ws.
 - Kubernetes and evolution boundaries now fail closed on malformed or ambiguous Kubernetes inputs,
