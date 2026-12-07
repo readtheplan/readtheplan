@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.5.0] — 2026-08-06
+## [0.5.0] — 2026-12-07
 
 ### Changed
 - Project auto-discovery now routes content-identified Crossplane, AWS SAM, Serverless Framework,
@@ -23,6 +23,8 @@
   instead of repeatedly rescanning previously inspected content.
 
 ### Security
+- Single-file plan analysis now reports invalid UTF-8 and excessive JSON nesting as input errors.
+- Updated site build dependencies to address advisories in brace-expansion, js-yaml, markdown-it and ws.
 - Kubernetes and evolution boundaries now fail closed on malformed or ambiguous Kubernetes inputs,
   quarantine invalid evolution identities and legacy broad rules, and serialize and validate
   approved rule activation.

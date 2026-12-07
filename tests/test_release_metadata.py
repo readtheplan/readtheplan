@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_VERSION = "0.5.0"
-RELEASE_DATE = "2026-08-06"
+RELEASE_DATE = "2026-12-07"
 CURRENT_PIN = re.compile(
     r"(?:readtheplan/readtheplan@v|readtheplan==|readtheplan@)(0\.\d+\.\d+)"
 )

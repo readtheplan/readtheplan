@@ -89,6 +89,11 @@ git push --set-upstream origin "release/${VERSION}"
 
 Require green hosted checks and an independent review of the exact candidate tree. Record any intentionally retained old literals in the pull-request body. Merge only after explicit maintainer approval. Do not create the tag from an unmerged branch commit.
 
+The version bump in `pyproject.toml` triggers the production site deployment on merge.
+The site can start showing the new install and Action pins before publication finishes.
+Schedule the merge and tag together. Once the reviewed merge SHA is verified, push its tag
+promptly and monitor both workflows. Verify the public pins after publication.
+
 ## 5. Tag the reviewed merge commit
 
 After the release-prep pull request is merged, fetch and verify the exact merged commit before tagging:
