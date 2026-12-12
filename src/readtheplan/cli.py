@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, TextIO, cast
@@ -42,15 +43,41 @@ def main(
     *,
     include_git_version: bool = True,
 ) -> int:
-    parser = _build_parser(include_git_version=include_git_version)
+    parser = (
+        _build_parser(include_git_version=True)
+        if include_git_version
+        else _cached_parser_without_git_version()
+    )
     args = parser.parse_args(argv)
     func = getattr(args, "evolution_func", None) or cast(
         "Callable[[argparse.Namespace], int]", args.func
     )
-    return func(args)
+    try:
+        return func(args)
+    except UnicodeDecodeError:
+        print("Error: input file is not valid UTF-8", file=sys.stderr)
+        return 1
+    except RecursionError:
+        print("Error: input contains deeply nested data", file=sys.stderr)
+        return 1
+
+
+@lru_cache(maxsize=1)
+def _cached_parser_without_git_version() -> argparse.ArgumentParser:
+    """Reuse the parser for embedded calls that intentionally omit live Git state."""
+
+    return _build_parser(include_git_version=False)
 
 
 def _build_parser(*, include_git_version: bool = True) -> argparse.ArgumentParser:
+    """Build the command parser.
+
+    Project scans route each discovered file through ``main`` so every adapter
+    keeps exactly the same CLI contract.  Rebuilding the full subcommand tree
+    for every file made parser setup dominate multi-file scans. Embedded calls
+    reuse the no-Git parser above; ordinary CLI calls still rebuild so live Git
+    version text and terminal-derived help formatting do not become stale.
+    """
     parser = argparse.ArgumentParser(
         prog="readtheplan",
         description=(
@@ -1047,7 +1074,7 @@ def _build_parser(*, include_git_version: bool = True) -> argparse.ArgumentParse
     )
     verify.add_argument(
         "--certificate-identity",
-        help="Expected certificate identity (e.g., https://github.com/readtheplan/readtheplan/.github/workflows/release.yml@refs/tags/v0.3.0). When set, verification fails if the signer does not match.",  # noqa: E501
+        help="Expected certificate identity (e.g., https://github.com/readtheplan/readtheplan/.github/workflows/release.yml@refs/tags/v0.5.1). When set, verification fails if the signer does not match.",  # noqa: E501
     )
     verify.add_argument(
         "--certificate-oidc-issuer",
@@ -1184,7 +1211,7 @@ def _analyze(args: argparse.Namespace) -> int:
 
     try:
         plan_bytes = Path(args.plan_file).read_bytes()
-        plan_data = json.loads(plan_bytes)
+        plan_data = json.loads(plan_bytes.decode("utf-8"))
     except UnicodeDecodeError:
         print(
             f"Error: {args.plan_file} is not UTF-8 JSON. If this is a binary plan, "
@@ -1394,6 +1421,12 @@ def _cloudformation_gate(args: argparse.Namespace) -> int:
 
     try:
         data = json.loads(Path(args.input_file).read_text(encoding="utf-8"))
+    except UnicodeDecodeError:
+        print(f"Error: {args.input_file} is not valid UTF-8", file=sys.stderr)
+        return 1
+    except RecursionError:
+        print(f"Error: {args.input_file} contains deeply nested JSON", file=sys.stderr)
+        return 1
     except (OSError, json.JSONDecodeError) as exc:
         print(f"Error: cannot read {args.input_file}: {exc}", file=sys.stderr)
         return 1
@@ -1514,6 +1547,12 @@ def _azure_gate(args: argparse.Namespace) -> int:
 
     try:
         data = json.loads(Path(args.input_file).read_text(encoding="utf-8"))
+    except UnicodeDecodeError:
+        print(f"Error: {args.input_file} is not valid UTF-8", file=sys.stderr)
+        return 1
+    except RecursionError:
+        print(f"Error: {args.input_file} contains deeply nested JSON", file=sys.stderr)
+        return 1
     except (OSError, json.JSONDecodeError) as exc:
         print(f"Error: cannot read {args.input_file}: {exc}", file=sys.stderr)
         return 1
