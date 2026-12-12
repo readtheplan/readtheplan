@@ -2304,6 +2304,31 @@ def test_discovery_limit_fails_closed(tmp_path: Path) -> None:
         discover_project_inputs(tmp_path, max_files=1)
 
 
+def test_discovery_limit_stops_walking_after_first_overflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    filenames = [f"plan-{index:02d}.tfstate" for index in range(11)]
+    for filename in filenames:
+        (tmp_path / filename).touch()
+    later = tmp_path / "later"
+    later.mkdir()
+    walked: list[str] = []
+
+    def instrumented_walk(*args, **kwargs):
+        walked.append("root")
+        yield str(tmp_path), ["later"], filenames
+        walked.append("later")
+        yield str(later), [], ["never-reached.tfstate"]
+
+    monkeypatch.setattr(project_scan_module.os, "walk", instrumented_walk)
+
+    with pytest.raises(ProjectScanError, match="more than 10"):
+        discover_project_inputs(tmp_path, max_files=10)
+
+    assert walked == ["root"]
+
+
 def test_invalid_limits_and_missing_paths_are_rejected(tmp_path: Path) -> None:
     with pytest.raises(ProjectScanError, match="max_files"):
         discover_project_inputs(tmp_path, max_files=0)

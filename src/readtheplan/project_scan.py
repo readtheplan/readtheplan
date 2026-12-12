@@ -9,7 +9,7 @@ import re
 import stat
 import tempfile
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -233,8 +233,7 @@ def discover_project_inputs(
     return sorted(discovered, key=lambda item: (item.relative_path.casefold(), item.tool))
 
 
-def _walk_files(root: Path, excludes: Sequence[str]) -> list[Path]:
-    paths: list[Path] = []
+def _walk_files(root: Path, excludes: Sequence[str]) -> Iterator[Path]:
     for current, directories, files in os.walk(root, topdown=True, followlinks=False):
         current_path = Path(current)
         kept: list[str] = []
@@ -248,8 +247,7 @@ def _walk_files(root: Path, excludes: Sequence[str]) -> list[Path]:
             kept.append(directory)
         directories[:] = kept
         for filename in sorted(files, key=str.casefold):
-            paths.append(current_path / filename)
-    return paths
+            yield current_path / filename
 
 
 def _excluded(relative: str, patterns: Sequence[str], *, directory: bool = False) -> bool:

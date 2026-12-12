@@ -28,6 +28,49 @@ def test_controller_key_detection_revisits_alias_reached_shallower() -> None:
     )
 
 
+def test_controller_index_preserves_alias_and_cycle_semantics() -> None:
+    shared = {
+        "secretKeyRef": {"name": "build-token"},
+        "container": {"image": "example.invalid/app:latest"},
+        "securityContext": {"runAsNonRoot": False},
+    }
+    recursive_mapping = {"deep": _deep_first_alias(shared), 7: "non-string key"}
+    recursive_mapping["recursive"] = recursive_mapping
+
+    index = k8s_rules._ControllerIndex(recursive_mapping)
+
+    assert index.has_key("secretKeyRef") is k8s_rules._controller_has_key(
+        recursive_mapping,
+        "secretKeyRef",
+    )
+    assert index.has_key("7") is k8s_rules._controller_has_key(
+        recursive_mapping,
+        "7",
+    )
+    assert index.has_secret_refs() is k8s_rules._controller_secret_refs(
+        recursive_mapping
+    )
+    assert index.has_mutable_images() is k8s_rules._controller_mutable_images(
+        recursive_mapping
+    )
+    assert index.has_privileged_settings() is k8s_rules._controller_privileged(
+        recursive_mapping
+    )
+
+
+def test_controller_index_keeps_subtree_queries_isolated() -> None:
+    inside = {"containers": [{"image": "example.invalid/app@sha256:abc"}]}
+    root = {"outside": {"secretRef": {"name": "outside"}}, "inside": inside}
+
+    root_index = k8s_rules._ControllerIndex(root)
+    inside_index = k8s_rules._ControllerIndex(inside)
+
+    assert root_index.has_secret_refs() is True
+    assert inside_index.has_secret_refs() is False
+    assert inside_index.has_mutable_images() is False
+    assert inside_index.has_privileged_settings() is False
+
+
 def test_rule_walkers_stop_on_recursive_object_graphs() -> None:
     recursive_mapping = {}
     recursive_mapping["nested"] = recursive_mapping
