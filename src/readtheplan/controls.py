@@ -41,6 +41,12 @@ class _ControlMapping:
     coverage_eligible: bool
 
 
+def _default_mapping_kind(resource_type: str, actions: Sequence[str]) -> str:
+    if resource_type == "*" and "*" in actions:
+        return "framework_baseline"
+    return "resource_specific"
+
+
 @dataclass(frozen=True)
 class ControlCatalog:
     framework: str
@@ -160,10 +166,7 @@ def _load_from_path(path: Any) -> ControlCatalog:
                 _required_list(mapping, "controls", path, mapping_path)
             )
         )
-        is_framework_baseline = resource_type == "*" and "*" in actions
-        inferred_kind = (
-            "framework_baseline" if is_framework_baseline else "resource_specific"
-        )
+        inferred_kind = _default_mapping_kind(resource_type, actions)
         mapping_kind = _expect_str(
             mapping.get("mapping_kind", inferred_kind),
             path,
@@ -173,7 +176,7 @@ def _load_from_path(path: Any) -> ControlCatalog:
             raise CatalogSchemaError(
                 f"{path}: invalid mapping kind at {mapping_path}.mapping_kind"
             )
-        if is_framework_baseline and mapping_kind != "framework_baseline":
+        if inferred_kind == "framework_baseline" and mapping_kind != inferred_kind:
             raise CatalogSchemaError(
                 f"{path}: */* mappings must use framework_baseline at "
                 f"{mapping_path}.mapping_kind"

@@ -150,6 +150,44 @@ def test_control_addition_deduplicates_existing_catalog_mapping() -> None:
     ] == original_ids
 
 
+@pytest.mark.parametrize(
+    ("resource", "action", "kind", "eligible"),
+    [
+        ("aws_lambda_function", "update", "resource_specific", True),
+        ("*", "update", "resource_specific", True),
+        ("*", "*", "framework_baseline", False),
+    ],
+)
+def test_new_overlay_control_metadata(
+    tmp_path: Path, resource: str, action: str, kind: str, eligible: bool
+) -> None:
+    path = tmp_path / "overlay.yaml"
+    path.write_text(
+        f"""
+schema: rtp-overlay-v1
+name: custom
+description: Add an organization control
+control_additions:
+  framework: soc2
+  mappings:
+    - resource_type: "{resource}"
+      actions: ["{action}"]
+      controls:
+        - id: ORG-1
+          title: Organization policy
+          rationale: Requires evidence
+""",
+        encoding="utf-8",
+    )
+    base = controls.load_catalog("soc2")
+    updated = overlays.apply_overlay_to_catalog(base, overlays.load_overlay(path))
+    operation = {"resource_type": "aws_lambda_function", "actions": ("update",)}
+    matches = updated.control_matches_for(**operation)
+    match = next(item for item in matches if item.control.id == "ORG-1")
+    assert (match.mapping_kind, match.coverage_eligible) == (kind, eligible)
+    assert all(item.id != "ORG-1" for item in base.controls_for(**operation))
+
+
 def test_multiple_overlays_apply_in_order(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
