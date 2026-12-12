@@ -1,6 +1,6 @@
 {
   "name": "readtheplan-site",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "Static onboarding for independent AI-generated infrastructure change verification.",
   "scripts": {

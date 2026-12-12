@@ -115,7 +115,7 @@ extraJs:
         <div class="section-head">
           <div class="section-label">Terraform/OpenTofu setup</div>
           <h2>Put an independent gate in CI.</h2>
-          <p>Generate the smallest workflow for your CI system, review threshold, and optional evidence format. The AI agent proposes the change; readtheplan evaluates the structured plan separately before merge or apply.</p>
+          <p>Choose a threshold and copy the steps into the job that generates <code>plan.json</code>.</p>
         </div>
 
         <div class="wizard">
@@ -161,10 +161,11 @@ extraJs:
               </div>
               <div class="wiz-group">
                 <label>Optional evidence output</label>
+                <p id="evidence-note" class="wizard-hint">Choose a framework to enable evidence.</p>
                 <div class="seg">
                   <button class="seg-btn active" data-group="ev" aria-pressed="true">No evidence file</button>
-                  <button class="seg-btn" data-group="ev" aria-pressed="false">JSON envelope</button>
-                  <button class="seg-btn" data-group="ev" aria-pressed="false">Signed (OIDC)</button>
+                  <button class="seg-btn" data-group="ev" disabled aria-pressed="false">JSON envelope</button>
+                  <button class="seg-btn" data-group="ev" disabled aria-pressed="false">Signed (OIDC)</button>
                 </div>
               </div>
             </div>
@@ -185,14 +186,14 @@ extraJs:
             </div>
 
             <div class="gen-panel">
-              <div class="gen-label" id="gen-label">Generated GitHub Actions workflow</div>
+              <div class="gen-label" id="gen-label">GitHub Actions steps</div>
               <pre class="gen-block" id="gen-output"></pre>
             </div>
 
             <div class="wiz-footer">
               <div class="wiz-privacy">No plan upload. Review happens where your Terraform already runs.</div>
               <div class="wiz-actions">
-                <button class="btn btn-outline" id="copy-workflow" type="button">Copy workflow</button>
+                <button class="btn btn-outline" id="copy-workflow" type="button">Copy snippet</button>
                 <button class="btn btn-outline" id="copy-cli" type="button">Copy CLI command</button>
               </div>
             </div>

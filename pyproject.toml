@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "readtheplan"
-version = "0.5.0"
+version = "0.5.1"
 description = "Deterministic local verification for AI-generated infrastructure changes, starting with Terraform/OpenTofu plans."
 readme = "README.md"
 requires-python = ">=3.10"

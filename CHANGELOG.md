@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-11
+
+### Fixed
+- The setup wizard copies the displayed CLI threshold, requires a framework for evidence
+  and labels GitHub Actions output as steps for an existing job.
+- The playground flags failed, incomplete and non-applyable Terraform plans even when
+  there are no resource changes.
+- The portable CI wrapper and GitHub Actions examples preserve warning and block
+  decisions so reviewers can read the gate summary.
+- Custom control additions now retain mapping metadata. Framework-wide baseline
+  controls stay excluded from coverage totals.
+
 ## [0.5.0] — 2026-12-07
 
 ### Changed

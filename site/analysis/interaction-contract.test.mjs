@@ -130,6 +130,40 @@ assert.match(playground, /file\.name\.toLowerCase\(\)\.endsWith\("\.json"\)/);
 assert.match(playground, /const hasControls = changes\.some/);
 assert.match(playground, /const controls = hasControls/);
 assert.match(playground, /\(c\.controls \|\| \[\]\)\.map/);
+// Exercise the upload listener so input filtering cannot hide a plan-only finding.
+{
+  const { default: classifier } = await import("../playground/classifier.js");
+  const elements = new Map();
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, {
+        style: {},
+        classList: { add() {}, remove() {} },
+        querySelector() { return {}; },
+        addEventListener(event, callback) { this[event] = callback; },
+      });
+      return elements.get(id);
+    },
+  };
+  class FileReader {
+    readAsText(file) { this.onload({ target: { result: file.contents } }); }
+  }
+  const run = new Function("document", "window", "FileReader", "fetch", "classifier",
+    "const { parsePlan, browserLimitations, matchCompliance, summarize } = classifier;\n" + playground);
+  run(document, {}, FileReader, async () => ({ ok: false }), classifier);
+  function upload(plan) {
+    const file = { name: "plan.json", contents: JSON.stringify(plan), size: 20 };
+    elements.get("fileInput").change({ target: { files: [file] } });
+  }
+  upload({ errored: true });
+  assert.match(elements.get("tableContainer").innerHTML, /terraform_plan_errored/);
+  upload({ resource_changes: [], complete: false, output_changes: { result: {} } });
+  assert.match(elements.get("tableContainer").innerHTML, /terraform_plan_incomplete/);
+  assert.match(elements.get("planLimitations").textContent, /output_changes/);
+  upload({ resource_changes: "invalid" });
+  elements.get("framework").change();
+  assert.equal(elements.get("resultsSection").style.display, "none");
+}
 // All six compliance catalogs are selectable in the playground.
 for (const framework of ["soc2", "iso27001", "hipaa", "pci-dss", "fedramp-moderate", "hitrust"]) {
   assert.match(playgroundHtml, new RegExp(`<option value="${framework}"`), `playground offers ${framework}`);
@@ -305,7 +339,10 @@ for (const [group, labels] of Object.entries(stateGroups)) {
     setAttribute(name, value) { this.attrs[name] = value; },
   }));
 }
+let copyCli;
+let clipboardText;
 const fakeElements = {
+  "copy-cli": { addEventListener(event, handler) { if (event === "click") copyCli = handler; } },
   "cli-preview-cmd": { textContent: "" },
   "gen-output": { textContent: "" },
   "gen-label": { textContent: "" },
@@ -328,10 +365,20 @@ const fakeDocument = {
 const homeApi = new Function(
   "document", "navigator", "window", "setTimeout",
   homeInline + "\nreturn { activeVal, activeFramework, activeThreshold, activeEvidence, cliCommand, workflowText, updateGen, updateCLIPreview };",
-)(fakeDocument, { clipboard: { writeText: async () => {} } }, { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) }, () => {});
+)(fakeDocument, { clipboard: { writeText: async (text) => { clipboardText = text; } } }, { setTimeout() {}, getSelection: () => ({ removeAllRanges() {}, addRange() {} }) }, () => {});
 const activate = (group, label) => { activeState[group] = label; };
 assert.ok(homeApi.workflowText().includes(`uses: readtheplan/readtheplan@v${projectVersion}`), "workflow pins the pyproject version");
-assert.match(homeApi.workflowText(), /uses: actions\/checkout@v4/);
+assert.equal(fakeElements["gen-label"].textContent, "GitHub Actions steps");
+assert.match(homeApi.workflowText(), /existing GitHub Actions job after creating plan\.json/);
+assert.doesNotMatch(homeApi.workflowText(), /actions\/checkout|\.github\/workflows\//);
+for (const threshold of stateGroups.thresh) {
+  activate("thresh", threshold);
+  homeApi.updateCLIPreview();
+  copyCli();
+  assert.equal(clipboardText, fakeElements["cli-preview-cmd"].textContent);
+  assert.equal(clipboardText.includes("--fail-on"), threshold !== "Don't block");
+}
+activate("thresh", "Dangerous");
 assert.match(homeApi.workflowText(), /Prerequisite: authenticate Terraform\/OpenTofu and generate plan\.json/);
 assert.match(homeApi.workflowText(), /https:\/\/readtheplan\.dev\/docs\/github-action\//);
 assert.match(homeApi.workflowText(), /input-file: plan\.json/);
@@ -372,9 +419,16 @@ assert.doesNotMatch(homeApi.workflowText(), /artifacts:/);
 activate("fw", "None");
 activate("ev", "JSON envelope");
 assert.doesNotMatch(homeApi.cliCommand(false, true), /--framework/);
-assert.match(homeApi.cliCommand(false, true), /--evidence readtheplan-evidence\.json/);
+assert.doesNotMatch(homeApi.cliCommand(false, true), /--evidence|--sign/);
+homeApi.updateGen();
+assert.equal(activeState.ev, "No evidence file");
+assert.ok(fakeButtons.ev.filter(b => b.textContent !== "No evidence file").every(b => b.disabled));
+assert.equal(fakeElements["evidence-note"].hidden, false);
 assert.match(homeApi.cliCommand(false, true), /--fail-on dangerous/);
 activate("fw", "SOC 2");
+homeApi.updateGen();
+assert.ok(fakeButtons.ev.every(b => !b.disabled));
+assert.equal(fakeElements["evidence-note"].hidden, true);
 activate("ev", "Signed (OIDC)");
 activate("thresh", "Don't block");
 assert.match(homeApi.cliCommand(false, true), /--sign/);

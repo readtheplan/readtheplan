@@ -5,8 +5,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_VERSION = "0.5.0"
-RELEASE_DATE = "2026-12-07"
+RELEASE_VERSION = "0.5.1"
+RELEASE_DATE = "2026-12-11"
 CURRENT_PIN = re.compile(
     r"(?:readtheplan/readtheplan@v|readtheplan==|readtheplan@)(0\.\d+\.\d+)"
 )
@@ -100,16 +100,20 @@ def test_release_notes_and_support_matrix_are_rolled_forward() -> None:
         f"## [{RELEASE_VERSION}] — {RELEASE_DATE}\n"
     )
     assert changelog.startswith(expected_prefix)
-    release_notes = changelog.split(f"## [{RELEASE_VERSION}]", 1)[1].split(
-        "## [0.4.0]", 1
-    )[0]
+    release_notes, previous_notes = changelog.split(f"## [{RELEASE_VERSION}]", 1)[1].split(
+        "## [0.5.0]", 1
+    )
     assert "### Fixed" in release_notes
-    assert "truthful coverage semantics" in release_notes
-    assert "linear time" in release_notes
-    assert "### Security" in release_notes
-    assert "full commit SHAs" in release_notes
-    assert "fail closed on malformed or ambiguous Kubernetes inputs" in release_notes
-    assert "scan non-regression gate" in release_notes
+    for topic in ("setup wizard", "playground", "CI wrapper", "Custom control additions"):
+        assert topic in release_notes
+
+    previous_notes = previous_notes.split("## [0.4.0]", 1)[0]
+    assert "truthful coverage semantics" in previous_notes
+    assert "linear time" in previous_notes
+    assert "### Security" in previous_notes
+    assert "full commit SHAs" in previous_notes
+    assert "fail closed on malformed or ambiguous Kubernetes inputs" in previous_notes
+    assert "scan non-regression gate" in previous_notes
 
     security = read("SECURITY.md")
     assert "| 0.5.x   | ✅ Active |" in security
