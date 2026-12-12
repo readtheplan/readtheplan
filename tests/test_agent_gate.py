@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from readtheplan.agent_gate import SCHEMA, agent_gate_to_dict
-from readtheplan.controls import load_catalog
-from readtheplan.plan import analyze_plan_file
+from readtheplan.controls import ControlCatalog, ControlEntry, load_catalog
+from readtheplan.plan import PlanSummary, ResourceChange, analyze_plan_file
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -96,6 +98,73 @@ def test_agent_gate_can_include_framework_control_checks(tmp_path: Path) -> None
         check.startswith("rtp.control.soc2.")
         for check in gate["required_checks"]
     )
+
+
+def test_agent_gate_reuses_control_lookups_per_unique_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = load_catalog("soc2")
+    original = ControlCatalog.controls_for
+    calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def counting_controls_for(
+        self: ControlCatalog,
+        *,
+        resource_type: str,
+        actions: tuple[str, ...],
+    ) -> tuple[ControlEntry, ...]:
+        calls.append((resource_type, actions))
+        return original(self, resource_type=resource_type, actions=actions)
+
+    monkeypatch.setattr(ControlCatalog, "controls_for", counting_controls_for)
+    repeated = ResourceChange(
+        address="aws_s3_bucket.first",
+        resource_type="aws_s3_bucket",
+        actions=("update",),
+        risk="review",
+        explanation="fixture",
+    )
+    summary = PlanSummary(
+        path=Path("fixture.json"),
+        terraform_version=None,
+        resource_changes=(
+            repeated,
+            ResourceChange(
+                address="aws_s3_bucket.second",
+                resource_type=repeated.resource_type,
+                actions=repeated.actions,
+                risk=repeated.risk,
+                explanation=repeated.explanation,
+            ),
+            ResourceChange(
+                address="aws_kms_key.example",
+                resource_type="aws_kms_key",
+                actions=("create",),
+                risk="safe",
+                explanation="fixture",
+            ),
+        ),
+        plan_findings=(
+            ResourceChange(
+                address="terraform.plan.example",
+                resource_type=repeated.resource_type,
+                actions=repeated.actions,
+                risk=repeated.risk,
+                explanation=repeated.explanation,
+            ),
+        ),
+    )
+
+    gate = agent_gate_to_dict(summary, catalog)
+
+    assert calls == [
+        ("aws_s3_bucket", ("update",)),
+        ("aws_kms_key", ("create",)),
+    ]
+    control_checks = [
+        check for check in gate["required_checks"] if check.startswith("rtp.control.")
+    ]
+    assert control_checks == sorted(set(control_checks))
 
 
 def test_pr_comment_shows_truncation_indicator(tmp_path: Path) -> None:

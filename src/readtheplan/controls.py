@@ -3,7 +3,9 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache, lru_cache
 from importlib import resources
+from types import MappingProxyType
 from typing import Any
 
 import yaml
@@ -41,6 +43,12 @@ class _ControlMapping:
     coverage_eligible: bool
 
 
+def _default_mapping_kind(resource_type: str, actions: Sequence[str]) -> str:
+    if resource_type == "*" and "*" in actions:
+        return "framework_baseline"
+    return "resource_specific"
+
+
 @dataclass(frozen=True)
 class ControlCatalog:
     framework: str
@@ -50,6 +58,11 @@ class ControlCatalog:
         repr=False,
         compare=False,
     )
+
+    def __post_init__(self) -> None:
+        # Cached packaged catalogs are shared process-wide. Copy and freeze the
+        # private index so one caller cannot alter later analyses.
+        object.__setattr__(self, "_mappings", MappingProxyType(dict(self._mappings)))
 
     def control_matches_for(
         self, *, resource_type: str, actions: Sequence[str]
@@ -102,6 +115,7 @@ def _canonical_action(actions: Sequence[str]) -> str:
     return "/".join(sorted(action_set))
 
 
+@lru_cache(maxsize=1)
 def available_frameworks() -> tuple[str, ...]:
     """Sorted list of YAML basenames in the data dir."""
 
@@ -113,8 +127,14 @@ def available_frameworks() -> tuple[str, ...]:
     )
 
 
+@cache
 def load_catalog(framework: str) -> ControlCatalog:
-    """Load by short name, e.g. 'soc2'. Raises FrameworkNotFoundError."""
+    """Load one immutable packaged catalog by short name.
+
+    Catalog resources cannot change during an installed process, and
+    ``ControlCatalog`` is frozen.  Reusing the parsed catalog avoids decoding
+    the same YAML once per file in framework-enabled project scans.
+    """
 
     available = available_frameworks()
     if framework not in available:
@@ -160,10 +180,7 @@ def _load_from_path(path: Any) -> ControlCatalog:
                 _required_list(mapping, "controls", path, mapping_path)
             )
         )
-        is_framework_baseline = resource_type == "*" and "*" in actions
-        inferred_kind = (
-            "framework_baseline" if is_framework_baseline else "resource_specific"
-        )
+        inferred_kind = _default_mapping_kind(resource_type, actions)
         mapping_kind = _expect_str(
             mapping.get("mapping_kind", inferred_kind),
             path,
@@ -173,7 +190,7 @@ def _load_from_path(path: Any) -> ControlCatalog:
             raise CatalogSchemaError(
                 f"{path}: invalid mapping kind at {mapping_path}.mapping_kind"
             )
-        if is_framework_baseline and mapping_kind != "framework_baseline":
+        if inferred_kind == "framework_baseline" and mapping_kind != inferred_kind:
             raise CatalogSchemaError(
                 f"{path}: */* mappings must use framework_baseline at "
                 f"{mapping_path}.mapping_kind"

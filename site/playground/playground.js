@@ -8,6 +8,7 @@
   let planData = null;
   let complianceData = null;
   let currentChanges = null;
+  let hasTrackedRun = false;
 
   // ── DOM refs ──
   const dropZone = document.getElementById("dropZone");
@@ -16,6 +17,7 @@
   const errorSection = document.getElementById("errorSection");
   const errorMsg = document.getElementById("errorMsg");
   const riskMeter = document.getElementById("riskMeter");
+  const limitationsNotice = document.getElementById("planLimitations");
   const tableContainer = document.getElementById("tableContainer");
   const frameworkSelect = document.getElementById("framework");
   const reanalyzeBtn = document.getElementById("reanalyze");
@@ -61,10 +63,6 @@
     reader.onload = e => {
       try {
         planData = JSON.parse(e.target.result);
-        if (!planData.resource_changes && !planData.planned_values) {
-          showError("This doesn't look like a Terraform plan JSON. Expected 'resource_changes' or 'planned_values'.");
-          return;
-        }
         clearError();
         dropZone.classList.add("has-file");
         dropZone.querySelector(".drop-text").innerHTML = `<strong>${esc(file.name)}</strong> (${(file.size / 1024).toFixed(1)} KB)`;
@@ -82,20 +80,35 @@
     try {
       const framework = frameworkSelect.value || null;
       let changes = parsePlan(planData);
+      const limitations = browserLimitations(planData);
       if (framework && complianceData) {
         changes = matchCompliance(changes, framework, complianceData);
       }
       currentChanges = changes;
-      render(changes);
+      render(changes, limitations);
+      if (!hasTrackedRun) {
+        hasTrackedRun = true;
+        if (typeof window.readtheplanTrack === "function") {
+          window.readtheplanTrack("playground_run");
+        }
+      }
     } catch (err) {
       showError("Analysis error: " + err.message);
     }
   }
 
   // ── Render ──
-  function render(changes) {
+  function render(changes, limitations) {
     clearError();
     resultsSection.style.display = "block";
+
+    if (limitations.length > 0) {
+      limitationsNotice.textContent = `The browser view does not analyze ${limitations.join(", ")}. Risk counts below exclude those sections. Run "readtheplan agent-gate plan.json" locally for a complete plan review.`;
+      limitationsNotice.style.display = "block";
+    } else {
+      limitationsNotice.textContent = "";
+      limitationsNotice.style.display = "none";
+    }
 
     // Risk meter
     const summary = summarize(changes);
@@ -138,6 +151,8 @@
   }
 
   function showError(msg) {
+    planData = null;
+    currentChanges = null;
     errorMsg.textContent = msg;
     errorSection.style.display = "block";
     resultsSection.style.display = "none";
@@ -155,10 +170,6 @@
       const resp = await fetch(url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       planData = await resp.json();
-      if (!planData.resource_changes && !planData.planned_values) {
-        showError("This doesn't look like a Terraform plan JSON. Expected 'resource_changes' or 'planned_values'.");
-        return;
-      }
       clearError();
       dropZone.classList.add("has-file");
       dropZone.querySelector(".drop-text").innerHTML = `<strong>${esc(label)}</strong> (Floci emulated AWS)`;
