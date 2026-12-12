@@ -272,14 +272,16 @@ def _control_check_ids(
     if catalog is None:
         return []
 
-    checks: list[str] = []
+    checks: set[str] = set()
+    seen: set[tuple[str, tuple[str, ...]]] = set()
     for change in summary.all_changes:
-        for control in catalog.controls_for(
-            resource_type=change.resource_type,
-            actions=change.actions,
-        ):
-            checks.append(f"rtp.control.{catalog.framework}.{control.id}")
-    return checks
+        key = (change.resource_type, change.actions)
+        if key in seen:
+            continue
+        seen.add(key)
+        for control in catalog.controls_for(resource_type=key[0], actions=key[1]):
+            checks.add(f"rtp.control.{catalog.framework}.{control.id}")
+    return sorted(checks)
 
 
 def _allowed_next_actions(decision: str) -> list[str]:
