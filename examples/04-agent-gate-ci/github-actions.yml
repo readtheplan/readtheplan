@@ -43,7 +43,14 @@ jobs:
 
           # Do not print the raw Terraform plan JSON. The gate output contains
           # only the proceed/warn/block contract and safe summary text.
+          set +e
           readtheplan agent-gate "$PLAN_FILE" > agent-gate.json
+          CLI_STATUS=$?
+          set -e
+          if [ "$CLI_STATUS" -gt 2 ]; then
+            echo "::error::readtheplan failed with exit code $CLI_STATUS"
+            exit 1
+          fi
 
           SCHEMA=$(jq -r '.schema' agent-gate.json)
           DECISION=$(jq -r '.decision' agent-gate.json)
@@ -51,10 +58,10 @@ jobs:
             echo "::error::Unexpected readtheplan agent gate schema: $SCHEMA"
             exit 1
           fi
-          case "$DECISION" in
-            proceed|warn|block) ;;
+          case "$DECISION:$CLI_STATUS" in
+            proceed:0|warn:1|block:2) ;;
             *)
-              echo "::error::Unexpected readtheplan agent gate decision: $DECISION"
+              echo "::error::Unexpected readtheplan agent gate decision/status: $DECISION/$CLI_STATUS"
               exit 1
               ;;
           esac

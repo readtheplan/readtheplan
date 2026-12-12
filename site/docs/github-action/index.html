@@ -103,20 +103,36 @@ jobs:
           <h2 id="agent-gate-title">Agent gate for AI-driven PRs</h2>
           <p style="color:var(--muted);margin:8px 0 16px">If an AI agent opens a PR with Terraform changes, use <code>agent-gate</code> to enforce a human-approval gate on dangerous changes:</p>
           <pre style="background:var(--surface);padding:16px 20px;border-radius:8px;border:1px solid var(--border);overflow-x:auto;font-size:14px"><code>- name: Agent gate check
+  id: gate
   run: |
+    set -euo pipefail
     pip install readtheplan
+    set +e
     readtheplan agent-gate plan.json &gt; agent-gate.json
+    CLI_STATUS=$?
+    set -e
+    SCHEMA="$(jq -r .schema agent-gate.json)"
     DECISION="$(jq -r .decision agent-gate.json)"
-    echo "::notice::Agent gate decision: $DECISION"
-    if [ "$DECISION" = "block" ]; then
+    if [ "$SCHEMA" != "rtp-agent-gate-v1" ]; then
+      echo "::error::Invalid agent-gate result"
       exit 1
     fi
+    case "$DECISION:$CLI_STATUS" in
+      proceed:0|warn:1|block:2) ;;
+      *) echo "::error::Invalid decision/status: $DECISION/$CLI_STATUS"; exit 1 ;;
+    esac
+    echo "decision=$DECISION" &gt;&gt; "$GITHUB_OUTPUT"
 
-- name: Block dangerous changes
-  if: failure()
+- name: Add gate result to step summary
+  if: always() &amp;&amp; steps.gate.outputs.decision != ''
   run: |
-    echo "## Agent gate blocked this plan" &gt;&gt; $GITHUB_STEP_SUMMARY
+    echo "## Agent gate: ${{ steps.gate.outputs.decision }}" &gt;&gt; "$GITHUB_STEP_SUMMARY"
     jq -r '.pr_comment' agent-gate.json &gt;&gt; $GITHUB_STEP_SUMMARY
+
+- name: Enforce gate decision
+  if: always() &amp;&amp; steps.gate.outputs.decision == 'block'
+  run: |
+    echo "::error::Agent gate blocked this plan"
     exit 1</code></pre>
           <p style="color:var(--muted);margin-top:8px">The agent gate enforces these rules:</p>
           <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:12px;margin-top:16px">
