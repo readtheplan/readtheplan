@@ -9,6 +9,7 @@ import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from importlib.machinery import ModuleSpec
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -86,6 +87,7 @@ def register_rule(*resource_types: str, source: str | None = None) -> Callable:
                 bucket = _RULE_REGISTRY.setdefault(rt, [])
                 if func not in bucket:  # idempotent: re-discovery must not duplicate
                     bucket.append(func)
+                    _rules_for_resource_type.cache_clear()
         return func
     return decorator
 
@@ -101,6 +103,7 @@ def register_cross_cutting(func: Callable, *, source: str | None = None) -> Call
             func.__rtp_source__ = source if source is not None else _current_source
         if func not in _CROSS_CUTTING:  # idempotent: re-discovery must not duplicate
             _CROSS_CUTTING.append(func)
+            _rules_for_resource_type.cache_clear()
     return func
 
 
@@ -192,18 +195,21 @@ def _rule_candidates(
     action_set = set(actions)
     candidates: list[RuleResult] = []
     with _REGISTRY_LOCK:
-        exact_rules = tuple(_RULE_REGISTRY.get(resource_type, ()))
-        cross_cutting_rules = tuple(_CROSS_CUTTING)
-
-    # Exact resource-type rules
-    for func in exact_rules:
-        candidates.extend(_stamp_source(func, func(resource_type, action_set, change)))
-
-    # Cross-cutting rules (run for every type, self-filter internally)
-    for func in cross_cutting_rules:
+        rules = _rules_for_resource_type(resource_type)
+    for func in rules:
         candidates.extend(_stamp_source(func, func(resource_type, action_set, change)))
 
     return candidates
+
+
+@lru_cache(maxsize=4096)
+def _rules_for_resource_type(resource_type: str) -> tuple[Callable, ...]:
+    """Snapshot exact and cross-cutting dispatch once per resource type.
+
+    Call under _REGISTRY_LOCK so cache insertion cannot race registration
+    or expose partial registrations while loading a module.
+    """
+    return (*_RULE_REGISTRY.get(resource_type, ()), *_CROSS_CUTTING)
 
 
 def _stamp_source(func: Callable, results: list[RuleResult]) -> list[RuleResult]:
@@ -648,6 +654,9 @@ def _execute_verified_rule_bytes(
             if not isinstance(exc, Exception):
                 raise
             return False
+        finally:
+            # The module itself may have populated the cache before rollback.
+            _rules_for_resource_type.cache_clear()
 
         _current_source = source_snapshot
         return True

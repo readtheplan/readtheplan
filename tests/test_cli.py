@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+import readtheplan.cli as cli_module
 from readtheplan.cli import _package_version, main
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -41,6 +42,16 @@ def test_package_version_can_skip_git_enrichment(monkeypatch) -> None:
     monkeypatch.setattr("readtheplan.cli.subprocess.run", unexpected_git)
 
     assert _package_version(include_git=False)
+
+
+def test_embedded_cli_reuses_only_the_no_git_parser() -> None:
+    cli_module._cached_parser_without_git_version.cache_clear()
+
+    assert (
+        cli_module._cached_parser_without_git_version()
+        is cli_module._cached_parser_without_git_version()
+    )
+    assert cli_module._build_parser() is not cli_module._build_parser()
 
 
 def test_analyze_valid_plan_prints_summary(capsys) -> None:
