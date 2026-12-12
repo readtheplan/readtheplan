@@ -8,6 +8,8 @@ import pytest
 
 from readtheplan import controls
 from readtheplan.cli import main
+from readtheplan.plan import PlanSummary, ResourceChange
+from readtheplan.summary import summary_to_dict
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -18,6 +20,90 @@ def test_load_soc2_catalog_smoke() -> None:
     assert cat.framework == "soc2"
     assert cat.framework_version == "2017-tsc"
     assert cat.schema_version == 1
+
+
+def test_packaged_catalog_is_reused_within_process() -> None:
+    catalog = controls.load_catalog("soc2")
+
+    assert catalog is controls.load_catalog("soc2")
+    with pytest.raises(TypeError):
+        catalog._mappings["runtime_mutation"] = ()  # type: ignore[index]
+
+
+def test_summary_reuses_control_lookups_with_independent_payloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = controls.load_catalog("soc2")
+    original = controls.ControlCatalog.controls_for
+    calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def counting_controls_for(
+        self: controls.ControlCatalog,
+        *,
+        resource_type: str,
+        actions: tuple[str, ...],
+    ) -> tuple[controls.ControlEntry, ...]:
+        calls.append((resource_type, actions))
+        return original(self, resource_type=resource_type, actions=actions)
+
+    monkeypatch.setattr(
+        controls.ControlCatalog,
+        "controls_for",
+        counting_controls_for,
+    )
+    duplicate = ResourceChange(
+        address="aws_s3_bucket.first",
+        resource_type="aws_s3_bucket",
+        actions=("update",),
+        risk="review",
+        explanation="fixture",
+    )
+    summary = PlanSummary(
+        path=Path("fixture.json"),
+        terraform_version=None,
+        resource_changes=(
+            duplicate,
+            ResourceChange(
+                address="aws_s3_bucket.second",
+                resource_type=duplicate.resource_type,
+                actions=duplicate.actions,
+                risk=duplicate.risk,
+                explanation=duplicate.explanation,
+            ),
+            ResourceChange(
+                address="aws_kms_key.example",
+                resource_type="aws_kms_key",
+                actions=("create",),
+                risk="safe",
+                explanation="fixture",
+            ),
+        ),
+        plan_findings=(
+            ResourceChange(
+                address="terraform.plan.example",
+                resource_type=duplicate.resource_type,
+                actions=duplicate.actions,
+                risk=duplicate.risk,
+                explanation=duplicate.explanation,
+            ),
+        ),
+    )
+
+    payload = summary_to_dict(summary, catalog)
+
+    assert calls == [
+        ("aws_s3_bucket", ("update",)),
+        ("aws_kms_key", ("create",)),
+    ]
+    changes = cast(list[dict[str, Any]], payload["changes"])
+    first_controls = cast(list[dict[str, str]], changes[0]["controls"])
+    second_controls = cast(list[dict[str, str]], changes[1]["controls"])
+    assert first_controls == second_controls
+    assert first_controls is not second_controls
+    assert first_controls[0] is not second_controls[0]
+    original_title = second_controls[0]["title"]
+    first_controls[0]["title"] = "mutated output"
+    assert second_controls[0]["title"] == original_title
 
 
 def test_load_iso27001_catalog_smoke() -> None:

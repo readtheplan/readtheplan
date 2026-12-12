@@ -4,6 +4,7 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -191,10 +192,7 @@ def _resource_change(item: Any, *, use_rules: bool = True) -> ResourceChange:
         actions = ["unknown"]
 
     action_tuple = tuple(_identifier(action, "unknown") for action in actions)
-    baseline = RuleResult(
-        risk=_risk_for_actions(action_tuple),
-        explanation=action_explanation(action_tuple),
-    )
+    baseline = _baseline_for_actions(action_tuple)
     result = (
         apply_resource_rules(
             resource_type=resource_type,
@@ -212,6 +210,16 @@ def _resource_change(item: Any, *, use_rules: bool = True) -> ResourceChange:
         risk=result.risk,
         explanation=result.explanation,
         source=result.source,
+    )
+
+
+@lru_cache(maxsize=64)
+def _baseline_for_actions(actions: tuple[str, ...]) -> RuleResult:
+    """Reuse action-only classifications shared by large plans."""
+
+    return RuleResult(
+        risk=_risk_for_actions(actions),
+        explanation=action_explanation(actions),
     )
 
 

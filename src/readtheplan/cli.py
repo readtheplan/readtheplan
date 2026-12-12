@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, TextIO, cast
@@ -42,7 +43,11 @@ def main(
     *,
     include_git_version: bool = True,
 ) -> int:
-    parser = _build_parser(include_git_version=include_git_version)
+    parser = (
+        _build_parser(include_git_version=True)
+        if include_git_version
+        else _cached_parser_without_git_version()
+    )
     args = parser.parse_args(argv)
     func = getattr(args, "evolution_func", None) or cast(
         "Callable[[argparse.Namespace], int]", args.func
@@ -57,7 +62,22 @@ def main(
         return 1
 
 
+@lru_cache(maxsize=1)
+def _cached_parser_without_git_version() -> argparse.ArgumentParser:
+    """Reuse the parser for embedded calls that intentionally omit live Git state."""
+
+    return _build_parser(include_git_version=False)
+
+
 def _build_parser(*, include_git_version: bool = True) -> argparse.ArgumentParser:
+    """Build the command parser.
+
+    Project scans route each discovered file through ``main`` so every adapter
+    keeps exactly the same CLI contract.  Rebuilding the full subcommand tree
+    for every file made parser setup dominate multi-file scans. Embedded calls
+    reuse the no-Git parser above; ordinary CLI calls still rebuild so live Git
+    version text and terminal-derived help formatting do not become stale.
+    """
     parser = argparse.ArgumentParser(
         prog="readtheplan",
         description=(

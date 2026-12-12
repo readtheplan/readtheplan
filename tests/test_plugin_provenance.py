@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import readtheplan.rules._shared as shared
 from readtheplan import controls
 from readtheplan.adapters import (
@@ -17,6 +19,7 @@ from readtheplan.plan import ResourceChange, analyze_plan_file
 from readtheplan.rules import (
     RULES_ENTRY_POINT_GROUP,
     RuleResult,
+    apply_resource_rules,
     load_entry_point_rules,
     register_rule,
 )
@@ -71,6 +74,58 @@ def test_plugin_rule_source_flows_into_evidence(tmp_path, monkeypatch) -> None:
         assert payload["agent_attestation"]["provenance"] == ["acme-plugin"]
     finally:
         shared._RULE_REGISTRY.pop("example_widget", None)
+        shared._rules_for_resource_type.cache_clear()
+
+
+def test_rule_registration_invalidates_cached_dispatch() -> None:
+    resource_type = "runtime_plugin_cache_probe"
+    baseline = RuleResult("safe", "baseline")
+    before = apply_resource_rules(
+        resource_type=resource_type,
+        actions=("create",),
+        change={},
+        baseline=baseline,
+    )
+    assert before is baseline
+
+    @register_rule(resource_type, source="runtime-plugin")
+    def _runtime_rule(resource_type, action_set, change):
+        return [RuleResult("dangerous", "runtime rule")]
+
+    try:
+        after = apply_resource_rules(
+            resource_type=resource_type,
+            actions=("create",),
+            change={},
+            baseline=baseline,
+        )
+        assert after.risk == "dangerous"
+        assert after.source == "runtime-plugin"
+    finally:
+        shared._RULE_REGISTRY.pop(resource_type, None)
+        shared._rules_for_resource_type.cache_clear()
+
+
+def test_failed_registration_discards_dispatch_cached_during_load() -> None:
+    source = b"""
+from readtheplan.rules._shared import register_rule, _rules_for_resource_type
+
+@register_rule("rollback_probe")
+def temporary_rule(*args):
+    return []
+
+_rules_for_resource_type("rollback_probe")
+raise RuntimeError("cancel registration")
+"""
+    with shared._REGISTRY_LOCK:
+        before = shared._rules_for_resource_type("rollback_probe")
+        assert not shared._execute_verified_rule_bytes(
+            source,
+            source_path=Path("probe.py"),
+            module_name="rtp_cache_rollback_probe",
+            provenance="test",
+        )
+        assert shared._rules_for_resource_type("rollback_probe") == before
 
 
 def test_attestation_header_roundtrips_provenance() -> None:
