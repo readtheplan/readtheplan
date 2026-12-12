@@ -1,4 +1,4 @@
-# Example: end-to-end Terraform gate using readtheplan v0.4.0.
+# Example: end-to-end Terraform gate using readtheplan v0.5.1.
 # Two gating styles are shown; pick one.
 #
 # Style A uses the official composite action (report-only by default, threshold gate).
@@ -33,9 +33,9 @@ jobs:
 
       # ---- Style A: official action, threshold gate -------------------------
       - name: readtheplan (threshold gate)
-        uses: readtheplan/readtheplan@v0.4.0   # pin the release tag or a full commit SHA
+        uses: readtheplan/readtheplan@v0.5.1   # pin the release tag or a full commit SHA
         with:
-          plan-file: infra/plan.json
+          input-file: infra/plan.json
           fail-on-threshold: dangerous
 
       # ---- Style B: agent-gate contract + PR comment ------------------------
@@ -43,11 +43,18 @@ jobs:
         id: gate
         if: always()
         run: |
-          pip install readtheplan==0.3.0
-          bash ../ci/readtheplan-gate.sh plan.json soc2 || code=$?
-          echo "decision-exit=${code:-0}" >> "$GITHUB_OUTPUT"
-          # warn (2) passes here but still posts the comment; block (1) fails the job
-          [ "${code:-0}" -ne 1 ]
+          rm -f gate-comment.md
+          pip install readtheplan==0.5.1
+          set +e
+          bash ../ci/readtheplan-gate.sh plan.json soc2
+          code=$?
+          set -e
+          echo "decision-exit=$code" >> "$GITHUB_OUTPUT"
+          # Warn posts a comment and passes. Block and hard errors fail after the comment step.
+          case "$code" in
+            0|2) ;;
+            *) exit 1 ;;
+          esac
 
       - name: Post gate comment on PR
         if: always() && hashFiles('infra/gate-comment.md') != ''
@@ -70,7 +77,7 @@ jobs:
             --evidence evidence.json \
             --run-id "${{ github.run_id }}" \
             --reviewer-id "${{ github.actor }}" \
-            plan.json > /dev/null || true
+            plan.json > /dev/null
       - uses: actions/upload-artifact@v4
         if: always()
         with:

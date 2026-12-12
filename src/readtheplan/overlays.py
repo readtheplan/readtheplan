@@ -8,7 +8,12 @@ from typing import Any, cast
 
 import yaml
 
-from readtheplan.controls import ControlCatalog, ControlEntry
+from readtheplan.controls import (
+    ControlCatalog,
+    ControlEntry,
+    _ControlMapping,
+    _default_mapping_kind,
+)
 from readtheplan.plan import ResourceChange
 from readtheplan.rules import RISK_ORDER
 
@@ -34,12 +39,6 @@ class Overlay:
 
 class OverlayError(ValueError):
     """Raised when an overlay file is invalid."""
-
-
-@dataclass(frozen=True)
-class _OverlayControlMapping:
-    actions: tuple[str, ...]
-    controls: tuple[ControlEntry, ...]
 
 
 def load_overlay(path: str | Path) -> Overlay:
@@ -105,7 +104,7 @@ def apply_overlay_to_catalog(
     if additions is None or additions["framework"] != catalog.framework:
         return catalog
 
-    mappings: dict[str, list[Any]] = defaultdict(list)
+    mappings: dict[str, list[_ControlMapping]] = defaultdict(list)
     for resource_type, existing in catalog._mappings.items():
         mappings[resource_type].extend(existing)
 
@@ -118,10 +117,15 @@ def apply_overlay_to_catalog(
             )
             for control in cast("list[Mapping[str, str]]", raw_mapping["controls"])
         )
-        mappings[raw_mapping["resource_type"]].append(
-            _OverlayControlMapping(
-                actions=tuple(cast("list[str]", raw_mapping["actions"])),
+        resource_type = raw_mapping["resource_type"]
+        actions = tuple(raw_mapping["actions"])
+        kind = _default_mapping_kind(resource_type, actions)
+        mappings[resource_type].append(
+            _ControlMapping(
+                actions=actions,
                 controls=controls,
+                mapping_kind=kind,
+                coverage_eligible=kind != "framework_baseline",
             )
         )
 

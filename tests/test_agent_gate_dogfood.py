@@ -39,7 +39,9 @@ def test_agent_gate_workflow_is_valid() -> None:
     assert "SCHEMA=$(jq -r '.schema'" in content
     assert 'if [ "$SCHEMA" != "rtp-agent-gate-v1" ]; then' in content
     assert "jq -r '.decision'" in content
-    assert "proceed|warn|block" in content
+    assert "CLI_STATUS=$?" in content
+    assert 'case "$DECISION:$CLI_STATUS" in' in content
+    assert "proceed:0|warn:1|block:2" in content
     assert "jq -r '.pr_comment'" in content
     assert 'if [ "$DECISION" = "block" ]; then' in content
     assert "uses: actions/download-artifact@v4" in content
@@ -61,7 +63,7 @@ def test_readme_mentions_agent_gate_ci() -> None:
     assert "### GitHub Action" in content
     assert "readtheplan agent-gate plan.json" in content
     assert "Full GitHub Actions workflow" in content
-    assert "uses: readtheplan/readtheplan@v0.3.0" in content
+    assert "uses: readtheplan/readtheplan@v0.5.1" in content
 
 
 def test_examples_readme_mentions_agent_gate_ci() -> None:

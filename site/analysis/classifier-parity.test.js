@@ -11,6 +11,7 @@ const { spawnSync } = require("node:child_process");
 
 const {
   parsePlan,
+  browserLimitations,
   matchCompliance,
   classifyChange,
   baselineRisk,
@@ -1062,6 +1063,106 @@ assert("fixture: floci-spike-destroy-plan matches Python", () => {
   // IAM role deletes: irreversible
   eq(byAddr["aws_iam_role.lambda-exec"].risk, "irreversible");
   eq(byAddr["aws_iam_role.ecs-task-role"].risk, "irreversible");
+});
+
+assert("Terraform plan-integrity flags fail closed in the browser", () => {
+  const cases = [
+    {
+      field: "errored",
+      value: true,
+      type: "terraform_plan_errored",
+      risk: "dangerous",
+      action: "error",
+      explanation: "Planning failed.",
+    },
+    {
+      field: "applyable",
+      value: false,
+      type: "terraform_plan_not_applyable",
+      risk: "dangerous",
+      action: "not-applyable",
+      explanation: "Terraform marks this plan as not applyable.",
+    },
+    {
+      field: "complete",
+      value: false,
+      type: "terraform_plan_incomplete",
+      risk: "review",
+      action: "incomplete",
+      explanation: "Terraform marks this plan as incomplete.",
+    },
+  ];
+
+  for (const testCase of cases) {
+    const changes = parsePlan({
+      format_version: "1.2",
+      resource_changes: [],
+      [testCase.field]: testCase.value,
+    });
+    eq(changes.length, 1, `${testCase.field} finding count`);
+    eq(changes[0].type, testCase.type, `${testCase.field} finding type`);
+    eq(changes[0].risk, testCase.risk, `${testCase.field} finding risk`);
+    eq(changes[0].actions[0], testCase.action, `${testCase.field} finding action`);
+    contains(changes[0].explanation, testCase.explanation);
+  }
+
+  const combined = parsePlan({
+    format_version: "1.2",
+    resource_changes: [],
+    errored: true,
+    applyable: false,
+    complete: false,
+  });
+  eq(combined.some(change => change.risk === "dangerous"), true, "combined plan-integrity risk");
+});
+
+assert("unsupported Terraform plan-level sections remain outside resource-risk counts", () => {
+  const unsupportedPlans = [
+    { deferred_changes: [{}] },
+    { resource_drift: [{}] },
+    { output_changes: { secret_token: {} } },
+    { checks: [{ instances: [{ status: "fail" }] }] },
+    { action_invocations: [{}] },
+  ];
+
+  for (const fields of unsupportedPlans) {
+    const changes = parsePlan({
+      format_version: "1.2",
+      resource_changes: [
+        {
+          address: "aws_s3_bucket.logs",
+          type: "aws_s3_bucket",
+          change: { actions: ["create"], before: null, after: {} },
+        },
+      ],
+      ...fields,
+    });
+    eq(changes.length, 1, "ordinary resource risk count");
+    eq(changes[0].address, "aws_s3_bucket.logs", "ordinary resource remains visible");
+    eq(browserLimitations({ resource_changes: [], ...fields }).length, 1, "scope notice count");
+    eq(browserLimitations({ resource_changes: [], ...fields })[0], Object.keys(fields)[0]);
+  }
+});
+
+assert("malformed or absent plan-level completeness data never looks empty and safe", () => {
+  for (const plan of [
+    { format_version: "1.2", resource_changes: [], errored: "false" },
+    { format_version: "2.0", resource_changes: [] },
+    { format_version: "1.2", planned_values: { root_module: {} } },
+  ]) {
+    let message = "";
+    try {
+      parsePlan(plan);
+    } catch (error) {
+      message = error.message;
+    }
+    contains(message, "local");
+  }
+
+  const integrityOnly = parsePlan({ format_version: "1.2", errored: true });
+  eq(integrityOnly.length, 1, "integrity-only finding count");
+  eq(integrityOnly[0].type, "terraform_plan_errored");
+  eq(integrityOnly[0].risk, "dangerous");
 });
 
 // ── Edge Cases ─────────────────────────────────────────────────────────

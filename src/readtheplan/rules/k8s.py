@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from readtheplan.rules._shared import (
@@ -847,43 +848,77 @@ _TEKTON_SECRET_TOKENS = (
     "secret",
     "token",
 )
+_TEKTON_RUNTIME_SOCKET_TOKENS = ("docker.sock", "containerd.sock", "podman.sock")
+
+_MAX_K8S_TRAVERSAL_DEPTH = 100
+
+
+def _walk_k8s_value(value: Any) -> Iterator[Any]:
+    """Walk nested manifest values without following aliases forever."""
+    shallowest_depth: dict[int, int] = {}
+
+    def _walk(item: Any, depth: int) -> Iterator[Any]:
+        if depth > _MAX_K8S_TRAVERSAL_DEPTH:
+            return
+        if isinstance(item, (dict, list)):
+            identity = id(item)
+            previous_depth = shallowest_depth.get(identity)
+            if previous_depth is not None and previous_depth <= depth:
+                return
+            shallowest_depth[identity] = depth
+
+        yield item
+        if depth == _MAX_K8S_TRAVERSAL_DEPTH:
+            return
+        if isinstance(item, dict):
+            for child in item.values():
+                yield from _walk(child, depth + 1)
+        elif isinstance(item, list):
+            for child in item:
+                yield from _walk(child, depth + 1)
+
+    yield from _walk(value, 0)
 
 
 def _tekton_walk(value: Any):
-    yield value
-    if isinstance(value, dict):
-        for item in value.values():
-            yield from _tekton_walk(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _tekton_walk(item)
+    yield from _walk_k8s_value(value)
 
 
 def _tekton_has_secret_reference(value: Any) -> bool:
-    if isinstance(value, dict):
-        for key, item in value.items():
-            key_text = str(key).lower()
-            if key_text in {
-                "secret",
-                "secretref",
-                "secretkeyref",
-                "imagepullsecrets",
-            }:
-                return True
-            if any(token in key_text for token in _TEKTON_SECRET_TOKENS):
-                return True
-            if _tekton_has_secret_reference(item):
-                return True
-        return False
-    if isinstance(value, list):
-        return any(_tekton_has_secret_reference(item) for item in value)
+    for item in _tekton_walk(value):
+        if isinstance(item, dict):
+            for key in item:
+                if not isinstance(key, str):
+                    continue
+                key_text = key.lower()
+                if key_text in {
+                    "secret",
+                    "secretref",
+                    "secretkeyref",
+                    "imagepullsecrets",
+                }:
+                    return True
+                if any(token in key_text for token in _TEKTON_SECRET_TOKENS):
+                    return True
     return False
 
 
 def _tekton_has_privileged_pod_settings(value: Any) -> bool:
     for item in _tekton_walk(value):
+        if isinstance(item, str) and any(
+            socket in item.lower() for socket in _TEKTON_RUNTIME_SOCKET_TOKENS
+        ):
+            return True
         if not isinstance(item, dict):
             continue
+        if any(
+            isinstance(key, str)
+            and any(
+                socket in key.lower() for socket in _TEKTON_RUNTIME_SOCKET_TOKENS
+            )
+            for key in item
+        ):
+            return True
         if any(item.get(key) is True for key in ("hostIPC", "hostNetwork", "hostPID")):
             return True
         if item.get("hostPath") is not None:
@@ -894,9 +929,6 @@ def _tekton_has_privileged_pod_settings(value: Any) -> bool:
             or security.get("allowPrivilegeEscalation") is True
             or security.get("runAsUser") in (0, "0")
         ):
-            return True
-        text = str(item).lower()
-        if "docker.sock" in text or "containerd.sock" in text or "podman.sock" in text:
             return True
     return False
 
@@ -1321,13 +1353,7 @@ def _tekton_resolution_request_candidates(
 
 
 def _controller_walk(value: Any):
-    yield value
-    if isinstance(value, dict):
-        for child in value.values():
-            yield from _controller_walk(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from _controller_walk(child)
+    yield from _walk_k8s_value(value)
 
 
 def _controller_mapping(value: Any) -> dict[str, Any]:
@@ -1342,6 +1368,49 @@ def _controller_dicts(value: Any):
     return (item for item in _controller_walk(value) if isinstance(item, dict))
 
 
+_CONTROLLER_SECRET_KEYS = frozenset(
+    {
+        "authsecretref",
+        "certificaterefs",
+        "privatekeysecretref",
+        "secretkeyref",
+        "secretname",
+        "secretref",
+    }
+)
+
+
+class _ControllerIndex:
+    """Ephemeral index for rules that query one nested controller spec repeatedly."""
+
+    __slots__ = ("_dicts", "_keys", "_mutable_images", "_privileged")
+
+    def __init__(self, value: Any) -> None:
+        dictionaries = tuple(_controller_dicts(value))
+        self._dicts = dictionaries
+        self._keys = frozenset(
+            str(key).lower() for item in dictionaries for key in item
+        )
+        self._mutable_images: bool | None = None
+        self._privileged: bool | None = None
+
+    def has_key(self, *keys: str) -> bool:
+        return not self._keys.isdisjoint(key.lower() for key in keys)
+
+    def has_secret_refs(self) -> bool:
+        return not self._keys.isdisjoint(_CONTROLLER_SECRET_KEYS)
+
+    def has_mutable_images(self) -> bool:
+        if self._mutable_images is None:
+            self._mutable_images = _has_mutable_images(self._dicts)
+        return self._mutable_images
+
+    def has_privileged_settings(self) -> bool:
+        if self._privileged is None:
+            self._privileged = _has_privileged_settings(self._dicts)
+        return self._privileged
+
+
 def _controller_has_key(value: Any, *keys: str) -> bool:
     lowered = {key.lower() for key in keys}
     return any(
@@ -1350,19 +1419,15 @@ def _controller_has_key(value: Any, *keys: str) -> bool:
 
 
 def _controller_secret_refs(value: Any) -> bool:
-    return _controller_has_key(
-        value,
-        "secretKeyRef",
-        "secretRef",
-        "secretName",
-        "privateKeySecretRef",
-        "certificateRefs",
-        "authSecretRef",
-    )
+    return _controller_has_key(value, *_CONTROLLER_SECRET_KEYS)
 
 
 def _controller_mutable_images(value: Any) -> bool:
-    for item in _controller_dicts(value):
+    return _has_mutable_images(_controller_dicts(value))
+
+
+def _has_mutable_images(items: Iterable[dict]) -> bool:
+    for item in items:
         image = item.get("image")
         if isinstance(image, str) and "@sha256:" not in image.lower():
             return True
@@ -1370,7 +1435,11 @@ def _controller_mutable_images(value: Any) -> bool:
 
 
 def _controller_privileged(value: Any) -> bool:
-    for item in _controller_dicts(value):
+    return _has_privileged_settings(_controller_dicts(value))
+
+
+def _has_privileged_settings(items: Iterable[dict]) -> bool:
+    for item in items:
         if item.get("privileged") is True or item.get("hostNetwork") is True:
             return True
         if item.get("hostPID") is True or item.get("hostIPC") is True:
@@ -1415,20 +1484,21 @@ def _argo_workflow_candidates(
     if not ({"create", "update"} & action_set):
         return []
     spec = _desired_spec(change)
+    spec_index = _ControllerIndex(spec)
     findings = ["define or start executable workflow tasks"]
-    if spec.get("serviceAccountName") or _controller_has_key(spec, "serviceAccountName"):
+    if spec.get("serviceAccountName") or spec_index.has_key("serviceAccountName"):
         findings.append("run with a selected Kubernetes ServiceAccount")
     if spec.get("automountServiceAccountToken") is not False:
         findings.append("may mount a Kubernetes API token into workflow pods")
-    if _controller_mutable_images(spec):
+    if spec_index.has_mutable_images():
         findings.append("execute container images not pinned by digest")
-    if _controller_privileged(spec) or spec.get("podSpecPatch"):
+    if spec_index.has_privileged_settings() or spec.get("podSpecPatch"):
         findings.append("alter pod security, host, or runtime settings")
-    if _controller_secret_refs(spec):
+    if spec_index.has_secret_refs():
         findings.append("consume Secret-backed credentials or artifacts")
-    if _controller_has_key(spec, "script", "resource", "http", "plugin", "containerSet"):
+    if spec_index.has_key("script", "resource", "http", "plugin", "containerSet"):
         findings.append("run scripts, mutate Kubernetes resources, or call external services")
-    if spec.get("workflowTemplateRef") or _controller_has_key(spec, "templateRef"):
+    if spec.get("workflowTemplateRef") or spec_index.has_key("templateRef"):
         findings.append("execute reusable templates resolved from cluster state")
     return [
         RuleResult(
@@ -1506,12 +1576,13 @@ def _argo_sensor_candidates(
         return deleted
     if {"create", "update"} & action_set:
         spec = _desired_spec(change)
+        spec_index = _ControllerIndex(spec)
         findings = ["turn untrusted event data into external or Kubernetes actions"]
-        if _controller_has_key(spec, "serviceAccountName"):
+        if spec_index.has_key("serviceAccountName"):
             findings.append("execute resource/workflow triggers with a selected ServiceAccount")
-        if _controller_secret_refs(spec):
+        if spec_index.has_secret_refs():
             findings.append("use Secret-backed trigger credentials")
-        if _controller_has_key(spec, "parameters", "payload"):
+        if spec_index.has_key("parameters", "payload"):
             findings.append("substitute event payload fields into trigger destinations")
         return [
             RuleResult(
@@ -2594,14 +2665,15 @@ def _knative_serving_candidates(
     spec = _desired_spec(change)
     metadata = _desired_metadata(change)
     annotations = _controller_mapping(metadata.get("annotations"))
+    spec_index = _ControllerIndex(spec)
     findings = ["deploy executable containers and create immutable revisions"]
-    if _controller_mutable_images(spec):
+    if spec_index.has_mutable_images():
         findings.append("run container images not pinned by digest")
-    if _controller_privileged(spec):
+    if spec_index.has_privileged_settings():
         findings.append("request privileged or host-level pod settings")
-    if _controller_secret_refs(spec):
+    if spec_index.has_secret_refs():
         findings.append("consume Secret-backed environment, volumes, or image pulls")
-    if _controller_has_key(spec, "serviceAccountName"):
+    if spec_index.has_key("serviceAccountName"):
         findings.append("run with a selected Kubernetes ServiceAccount")
     if (
         resource_type.endswith("service")
@@ -2775,9 +2847,10 @@ def _capi_cluster_class_candidates(
         findings.append("patch generated provider and machine objects")
     if spec.get("variables"):
         findings.append("accept topology variables and defaults that alter generated resources")
-    if _controller_has_key(spec, "external", "generatePatchesExtension", "validateTopology"):
+    spec_index = _ControllerIndex(spec)
+    if spec_index.has_key("external", "generatePatchesExtension", "validateTopology"):
         findings.append("delegate topology validation or mutation to runtime extensions")
-    if _controller_has_key(spec, "machineHealthCheck", "machineHealthChecks"):
+    if spec_index.has_key("machineHealthCheck", "machineHealthChecks"):
         findings.append("install automated machine remediation policies")
     return [
         RuleResult(
@@ -2814,21 +2887,24 @@ def _capi_machine_candidates(
     spec = _desired_spec(change)
     template = _controller_mapping(spec.get("template"))
     machine_spec = _controller_mapping(template.get("spec")) or spec
+    spec_index = _ControllerIndex(spec)
+    machine_spec_index = (
+        spec_index if machine_spec is spec else _ControllerIndex(machine_spec)
+    )
     findings = ["create, replace, resize, or reconfigure workload-cluster Machines"]
     if _integer_or_default(spec.get("replicas"), -1) == 0:
         findings.append("scale the managed fleet to zero")
-    if _controller_has_key(spec, "rolloutAfter", "rolloutBefore"):
+    if spec_index.has_key("rolloutAfter", "rolloutBefore"):
         findings.append("force time- or certificate-driven machine replacement")
-    if _controller_has_key(spec, "maxUnavailable", "maxSurge", "deletePolicy"):
+    if spec_index.has_key("maxUnavailable", "maxSurge", "deletePolicy"):
         findings.append("change rollout availability or deletion ordering")
     if machine_spec.get("version"):
         findings.append("select or upgrade the kubelet Kubernetes version")
     if machine_spec.get("infrastructureRef"):
         findings.append("provision or replace provider compute infrastructure")
-    if _controller_has_key(machine_spec, "bootstrap", "configRef", "dataSecretName"):
+    if machine_spec_index.has_key("bootstrap", "configRef", "dataSecretName"):
         findings.append("consume bootstrap configuration or secret data")
-    if _controller_has_key(
-        spec,
+    if spec_index.has_key(
         "nodeDrainTimeout",
         "nodeVolumeDetachTimeout",
         "nodeDeletionTimeout",
@@ -2895,20 +2971,22 @@ def _capi_control_plane_candidates(
     template = _controller_mapping(spec.get("template"))
     if template:
         spec = _controller_mapping(template.get("spec")) or spec
+    spec_index = _ControllerIndex(spec)
     findings = ["create, upgrade, replace, or resize Kubernetes control-plane Machines"]
     replicas = _integer_or_default(spec.get("replicas"), -1)
     if replicas > 0 and replicas % 2 == 0:
         findings.append("use an even control-plane replica count that weakens etcd quorum safety")
     if spec.get("version"):
         findings.append("select or roll out a control-plane Kubernetes version")
-    if _controller_has_key(spec, "rolloutAfter", "rolloutBefore", "rolloutStrategy"):
+    if spec_index.has_key("rolloutAfter", "rolloutBefore", "rolloutStrategy"):
         findings.append("trigger or tune control-plane replacement")
     kubeadm = _controller_mapping(spec.get("kubeadmConfigSpec"))
-    if _controller_has_key(kubeadm, "files", "users", "preKubeadmCommands", "postKubeadmCommands"):
+    kubeadm_index = _ControllerIndex(kubeadm)
+    if kubeadm_index.has_key("files", "users", "preKubeadmCommands", "postKubeadmCommands"):
         findings.append("write host files/users or execute bootstrap commands as root")
-    if _controller_has_key(kubeadm, "extraArgs", "extraVolumes", "etcd"):
+    if kubeadm_index.has_key("extraArgs", "extraVolumes", "etcd"):
         findings.append("alter API server, controller, scheduler, or etcd configuration")
-    if _controller_has_key(spec, "remediationStrategy", "machineHealthCheck"):
+    if spec_index.has_key("remediationStrategy", "machineHealthCheck"):
         findings.append("automatically replace unhealthy control-plane Machines")
     return [
         RuleResult(
@@ -2937,14 +3015,15 @@ def _capi_kubeadm_config_candidates(
         template = _controller_mapping(spec.get("template"))
         if template:
             spec = _controller_mapping(template.get("spec")) or spec
+        spec_index = _ControllerIndex(spec)
         findings = ["generate privileged bootstrap data for new cluster hosts"]
-        if _controller_has_key(spec, "files", "users"):
+        if spec_index.has_key("files", "users"):
             findings.append("write host files, users, SSH keys, or credentials")
-        if _controller_has_key(spec, "preKubeadmCommands", "postKubeadmCommands", "bootCommands"):
+        if spec_index.has_key("preKubeadmCommands", "postKubeadmCommands", "bootCommands"):
             findings.append("execute arbitrary host commands before or after kubeadm")
-        if _controller_has_key(spec, "unsafeSkipCAVerification"):
+        if spec_index.has_key("unsafeSkipCAVerification"):
             findings.append("permit discovery without CA verification")
-        if _controller_secret_refs(spec) or _controller_has_key(spec, "dataSecretName"):
+        if spec_index.has_secret_refs() or spec_index.has_key("dataSecretName"):
             findings.append("consume or generate secret bootstrap material")
         return [
             RuleResult(
@@ -3093,12 +3172,13 @@ def _capi_infrastructure_provider_candidates(
         ]
     if {"create", "update"} & action_set:
         spec = _desired_spec(change)
+        spec_index = _ControllerIndex(spec)
         findings = ["provision or mutate provider-specific cluster or machine infrastructure"]
-        if _controller_secret_refs(spec) or _controller_has_key(spec, "identityRef"):
+        if spec_index.has_secret_refs() or spec_index.has_key("identityRef"):
             findings.append("use referenced cloud credentials or identity")
-        if _controller_has_key(spec, "public", "publicIP", "internetFacing"):
+        if spec_index.has_key("public", "publicIP", "internetFacing"):
             findings.append("change public endpoint or address exposure")
-        if _controller_has_key(spec, "network", "subnet", "securityGroup", "firewall"):
+        if spec_index.has_key("network", "subnet", "securityGroup", "firewall"):
             findings.append("select or create network and firewall resources")
         return [
             RuleResult(
