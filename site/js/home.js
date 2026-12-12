@@ -20,7 +20,24 @@ function activeVal(group) {
 }
 function activeFramework() { return fwMap[activeVal("fw")] || "none"; }
 function activeThreshold() { return thMap[activeVal("thresh")] || "dangerous"; }
-function activeEvidence() { return evMap[activeVal("ev")] || "none"; }
+function activeEvidence() {
+  return activeFramework() === "none" ? "none" : evMap[activeVal("ev")] || "none";
+}
+
+function syncEvidenceOptions() {
+  var needsFramework = activeFramework() === "none";
+  document.querySelectorAll('[data-group="ev"]').forEach(function (button) {
+    var noEvidence = evMap[button.textContent.trim()] === "none";
+    button.disabled = needsFramework && !noEvidence;
+    if (needsFramework) {
+      if (noEvidence) button.classList.add("active");
+      else button.classList.remove("active");
+      button.setAttribute("aria-pressed", String(noEvidence));
+    }
+  });
+  var note = document.getElementById("evidence-note");
+  if (note) note.hidden = !needsFramework;
+}
 function evidenceFile() { return "readtheplan-evidence.json"; }
 function installPackage(ev) { return ev === "signed-oidc" ? '"readtheplan[sign]"' : "readtheplan"; }
 
@@ -141,11 +158,9 @@ function workflowText() {
   }
 
   var lines = [
-    "# .github/workflows/terraform-review.yml",
+    "# Add these steps to your existing GitHub Actions job after creating plan.json.",
     "# Prerequisite: authenticate Terraform/OpenTofu and generate plan.json.",
     "# Full example: https://readtheplan.dev/docs/github-action/",
-    "- uses: actions/checkout@v4",
-    "",
     "- name: Analyze Terraform plan",
     "  id: readtheplan",
     "  uses: readtheplan/readtheplan@v" + VERSION,
@@ -172,9 +187,10 @@ function updateCLIPreview() {
 }
 
 function updateGen() {
+  syncEvidenceOptions();
   var ci = activeVal("ci");
   var labels = {
-    "GitHub Actions": "Generated GitHub Actions workflow",
+    "GitHub Actions": "GitHub Actions steps",
     "GitLab CI": "Generated GitLab CI job",
     "CircleCI": "Generated CircleCI config",
     "Jenkins": "Generated Jenkins stage",
@@ -228,7 +244,7 @@ if (copyWorkflowBtn) {
 var copyCliBtn = document.getElementById("copy-cli");
 if (copyCliBtn) {
   copyCliBtn.addEventListener("click", function () {
-    navigator.clipboard.writeText(cliCommand()).then(function () {
+    navigator.clipboard.writeText(document.getElementById("cli-preview-cmd").textContent).then(function () {
       flashButton(copyCliBtn, "Copied");
     }, function () {
       flashButton(copyCliBtn, "Copy failed");

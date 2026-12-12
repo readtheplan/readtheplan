@@ -1,6 +1,6 @@
 {
   "name": "readtheplan",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Deterministic local verification for AI-generated infrastructure changes, starting with Terraform/OpenTofu plans.",
   "keywords": [
     "terraform",

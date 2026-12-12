@@ -848,8 +848,82 @@ function ruleCandidates(resourceType, actions, change) {
 // ── Plan parsing ───────────────────────────────────────────────────────
 
 function parsePlan(json) {
+  if (!json || typeof json !== "object" || Array.isArray(json)) {
+    throw new Error("This does not look like a Terraform plan JSON object.");
+  }
+
+  if (json.format_version !== undefined && json.format_version !== null) {
+    const version = typeof json.format_version === "string"
+      ? json.format_version.trim()
+      : "";
+    const match = /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(version);
+    if (!match || Number(match[1]) >= 2 || (Number(match[1]) === 0 && Number(match[2]) < 1)) {
+      throw new Error('This Terraform plan has an unsupported "format_version". Validate it with the local readtheplan CLI.');
+    }
+  }
+
+  for (const field of ["errored", "applyable", "complete"]) {
+    if (json[field] !== undefined && json[field] !== null && typeof json[field] !== "boolean") {
+      throw new Error(`Terraform plan field "${field}" must be a boolean. Use the local CLI to validate this plan.`);
+    }
+  }
+
+  for (const field of ["deferred_changes", "resource_drift", "checks", "action_invocations"]) {
+    if (json[field] !== undefined && json[field] !== null && !Array.isArray(json[field])) {
+      throw new Error(`Terraform plan field "${field}" must be a list. Use the local CLI to validate this plan.`);
+    }
+  }
+
+  if (json.output_changes !== undefined && json.output_changes !== null) {
+    if (typeof json.output_changes !== "object" || Array.isArray(json.output_changes)) {
+      throw new Error('Terraform plan field "output_changes" must be an object. Use the local CLI to validate this plan.');
+    }
+  }
+
+  const hasIntegrityFinding = json.errored === true || json.applyable === false || json.complete === false;
+  if (json.resource_changes !== undefined && json.resource_changes !== null && !Array.isArray(json.resource_changes)) {
+    throw new Error('Terraform plan field "resource_changes" must be a list. Use the local CLI to validate this plan.');
+  }
+  if ((json.resource_changes === undefined || json.resource_changes === null) && !hasIntegrityFinding) {
+    throw new Error('This browser playground requires the plan\'s "resource_changes" list. Run "readtheplan agent-gate plan.json" locally for complete plan analysis.');
+  }
+
   const changes = [];
-  const resourceChanges = json?.resource_changes || [];
+  const resourceChanges = json.resource_changes || [];
+
+  if (json.errored === true) {
+    changes.push({
+      address: "terraform.plan.errored",
+      type: "terraform_plan_errored",
+      actions: ["error"],
+      risk: "dangerous",
+      explanation: "Planning failed. The partial actions shown before the error are not an applyable or authoritative execution plan; resolve the diagnostics and create a new plan before approval.",
+      before: {},
+      after: {},
+    });
+  }
+  if (json.applyable === false) {
+    changes.push({
+      address: "terraform.plan.applyable",
+      type: "terraform_plan_not_applyable",
+      actions: ["not-applyable"],
+      risk: "dangerous",
+      explanation: "Terraform marks this plan as not applyable. Automation must not approve or apply it even if the visible resource operations appear safe.",
+      before: {},
+      after: {},
+    });
+  }
+  if (json.complete === false) {
+    changes.push({
+      address: "terraform.plan.complete",
+      type: "terraform_plan_incomplete",
+      actions: ["incomplete"],
+      risk: "review",
+      explanation: "Terraform marks this plan as incomplete. Applying it will require at least one additional plan/apply round before the actual state is expected to converge.",
+      before: {},
+      after: {},
+    });
+  }
 
   for (const rc of resourceChanges) {
     const actions = rc?.change?.actions || ["no-op"];
@@ -871,6 +945,14 @@ function parsePlan(json) {
   }
 
   return changes;
+}
+
+function browserLimitations(json) {
+  const sections = ["deferred_changes", "resource_drift", "output_changes", "checks", "action_invocations"];
+  return sections.filter((field) => {
+    const value = json?.[field];
+    return Array.isArray(value) ? value.length > 0 : value && Object.keys(value).length > 0;
+  });
 }
 
 // ── Compliance matching ────────────────────────────────────────────────
@@ -926,5 +1008,5 @@ function summarize(changes) {
 // ── Export ─────────────────────────────────────────────────────────────
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { parsePlan, matchCompliance, summarize, classifyChange, baselineRisk, baselineExplanation, ruleCandidates, canonicalComplianceAction };
+  module.exports = { parsePlan, browserLimitations, matchCompliance, summarize, classifyChange, baselineRisk, baselineExplanation, ruleCandidates, canonicalComplianceAction };
 }
