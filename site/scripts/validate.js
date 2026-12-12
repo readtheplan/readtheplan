@@ -246,7 +246,7 @@ if (/"functions"/.test(eleventyConfig)) {
   throw new Error('Eleventy config must not passthrough-copy "functions".');
 }
 
-requireIncludes(packageJson, '"@11ty/eleventy": "3.1.6"', "pinned Eleventy dependency");
+requireIncludes(packageJson, '"@11ty/eleventy": "3.1.8"', "pinned Eleventy dependency");
 requireIncludes(buildScript, "npx eleventy --config=eleventy.config.cjs", "Eleventy build invocation");
 
 for (const file of [
