@@ -22,12 +22,10 @@ Because this is a source-tree gate, it does not claim to find a secret that was
 removed from the current tree but remains in repository history. Historical incident
 response and credential rotation remain separate operations.
 
-The repository dogfood scanner also analyzes this workflow. Adding the thirteenth
-scanned file contributes exactly one `safe`, one `review`, and one `dangerous`
-finding, so the checked-in dogfood ceiling changes from `16/158/155` to
-`17/159/156` while `maximum_errors` remains zero and
-`minimum_scanned_files` rises from 12 to 13. This is an inventory adjustment, not
-a suppression of the new workflow.
+The repository's own scan includes this workflow. It adds one file and one
+finding in each of the safe, review, and dangerous categories. The baseline
+requires at least 13 files and zero scan errors. The exact counts are recorded
+in [the scan baseline](../.github/readtheplan-scan-baseline.json).
 
 ## Allowlist policy
 

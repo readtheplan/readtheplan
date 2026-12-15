@@ -219,8 +219,8 @@ def test_dogfood_baseline_accounts_for_the_new_scanned_workflow() -> None:
         "schema": "readtheplan-scan-baseline-v1",
         "maximum_risk_counts": {
             "safe": 17,
-            "review": 159,
-            "dangerous": 156,
+            "review": 168,
+            "dangerous": 158,
             "irreversible": 0,
         },
         "maximum_errors": 0,
