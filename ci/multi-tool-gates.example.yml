@@ -57,7 +57,7 @@ jobs:
             input: puppet/Puppetfile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: readtheplan/readtheplan@703619b381f7364a7cc0057ac5880a47820dcd23  # v0.5.1
+      - uses: readtheplan/readtheplan@99b7a667e7e377ae3c3b5dac5aa59f09901822f6  # v0.5.2 source
         with:
           tool: ${{ matrix.tool }}
           input-file: ${{ matrix.input }}
@@ -79,7 +79,7 @@ jobs:
         working-directory: infra
         env:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
-      - uses: readtheplan/readtheplan@703619b381f7364a7cc0057ac5880a47820dcd23  # v0.5.1
+      - uses: readtheplan/readtheplan@99b7a667e7e377ae3c3b5dac5aa59f09901822f6  # v0.5.2 source
         with:
           tool: pulumi
           input-file: infra/preview.json

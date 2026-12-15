@@ -10,7 +10,7 @@ jobs:
       - checkout
       - run:
           name: Install readtheplan
-          command: python -m pip install "readtheplan==0.5.1"
+          command: python -m pip install "readtheplan==0.5.2"
       - run:
           name: Gate infrastructure risk
           command: |
