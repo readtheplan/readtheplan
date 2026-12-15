@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=83.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -26,7 +26,7 @@ classifiers = [
 ]
 dependencies = [
   "PyYAML>=6.0",
-  "python-hcl2>=7.0,<9.0",
+  "python-hcl2>=8.1.2,<9.0",
   "tomli>=2.0; python_version < '3.11'",
 ]
 
@@ -147,9 +147,9 @@ vault = "readtheplan.rules.vault"
 
 [project.optional-dependencies]
 mcp = ["mcp>=1.0.0,<2.0.0; python_version >= '3.10'"]
-sign = ["sigstore>=4.0,<5"]
-test = ["pytest>=7.0", "pytest-cov>=4.0"]
-dev = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.5"]
+sign = ["sigstore>=4.4.0,<5"]
+test = ["pytest>=7.0", "pytest-cov>=7.1.0"]
+dev = ["pytest>=7.0", "pytest-cov>=7.1.0", "ruff>=0.15.22"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
