@@ -101,7 +101,7 @@ def test_site_build_contract_for_cloudflare_pages() -> None:
     assert "demo-evidence.json" in build_script
     assert "browsing-topics=()" in build_script
     assert "Cross-Origin-Opener-Policy" in build_script
-    assert package["devDependencies"]["@11ty/eleventy"] == "3.1.6"
+    assert package["devDependencies"]["@11ty/eleventy"] == "3.1.8"
     assert "npx eleventy --config=eleventy.config.cjs" in build_script
     # Layout-owned chrome: templates declare front matter, layouts/base.njk
     # renders the shell; the legacy regex chrome rewriter is retired.
