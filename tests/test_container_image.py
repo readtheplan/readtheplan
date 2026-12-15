@@ -9,12 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_dockerfile_builds_checkout_and_runs_as_non_root() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
-    base_images = re.findall(
-        r"^FROM python:3\.10-slim@sha256:[0-9a-f]{64} AS (builder|runtime)$",
-        dockerfile,
-        re.MULTILINE,
-    )
-    assert base_images == ["builder", "runtime"]
+    stages = re.findall(r"^FROM (.+)$", dockerfile, re.MULTILINE)
+    assert len(stages) == 2
+    builder, runtime = stages
+    assert re.fullmatch(r"python:3\.15-slim@sha256:[0-9a-f]{64} AS builder", builder)
+    assert runtime == builder.removesuffix(" AS builder") + " AS runtime"
     assert "COPY pyproject.toml README.md LICENSE /build/" in dockerfile
     assert "COPY src/ /build/src/" in dockerfile
     assert "python -m pip wheel --no-cache-dir --wheel-dir /wheels /build" in dockerfile

@@ -1,4 +1,4 @@
-# Example: end-to-end Terraform gate using readtheplan v0.5.1.
+# Example: end-to-end Terraform gate using readtheplan v0.5.2.
 # Two gating styles are shown; pick one.
 #
 # Style A uses the official composite action (report-only by default, threshold gate).
@@ -33,7 +33,7 @@ jobs:
 
       # ---- Style A: official action, threshold gate -------------------------
       - name: readtheplan (threshold gate)
-        uses: readtheplan/readtheplan@703619b381f7364a7cc0057ac5880a47820dcd23  # v0.5.1
+        uses: readtheplan/readtheplan@99b7a667e7e377ae3c3b5dac5aa59f09901822f6  # v0.5.2 source
         with:
           input-file: infra/plan.json
           fail-on-threshold: dangerous
@@ -44,7 +44,7 @@ jobs:
         if: always()
         run: |
           rm -f gate-comment.md
-          pip install readtheplan==0.5.1
+          pip install readtheplan==0.5.2
           set +e
           bash ../ci/readtheplan-gate.sh plan.json soc2
           code=$?
