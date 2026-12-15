@@ -2809,8 +2809,8 @@ def _summary_for_tool(plan_path: str) -> PlanSummary:
 
 
 def create_server() -> Any:
-    FastMCP = _load_fastmcp()
-    mcp = FastMCP("readtheplan")
+    server_class = _load_mcp_server()
+    mcp = server_class("readtheplan")
 
     analyze_plan_handler = analyze_plan
     agent_gate_project_handler = agent_gate_project
@@ -3582,18 +3582,23 @@ def main() -> None:
     create_server().run(transport="stdio")
 
 
-def _load_fastmcp() -> Any:
+def _load_mcp_server() -> Any:
+    """Load the optional SDK lazily, using MCPServer in v2 and FastMCP in v1."""
     try:
-        from mcp.server.fastmcp import FastMCP
+        from mcp.server.mcpserver import MCPServer
     except ModuleNotFoundError as exc:
         if exc.name == "mcp":
             raise MissingMCPDependencyError(
                 "MCP preview requires Python 3.10+ and the optional dependency. "
                 'Install it with: pip install "readtheplan[mcp]"'
             ) from exc
-        raise
+        if exc.name != "mcp.server.mcpserver":
+            raise
+        from mcp.server.fastmcp import FastMCP
 
-    return FastMCP
+        return FastMCP
+
+    return MCPServer
 
 
 if __name__ == "__main__":
