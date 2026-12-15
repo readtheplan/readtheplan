@@ -12,12 +12,18 @@ CURRENT_PIN = re.compile(
 )
 
 
+CURRENT_SHA_PIN = re.compile(
+    r"readtheplan/readtheplan@[0-9a-f]{40}\s+#\s+v(0\.\d+\.\d+)\b"
+)
+
+
 def read(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
 
 
 def assert_current_pins(relative: str) -> None:
-    versions = CURRENT_PIN.findall(read(relative))
+    content = read(relative)
+    versions = CURRENT_PIN.findall(content) + CURRENT_SHA_PIN.findall(content)
     assert versions, f"expected at least one release pin in {relative}"
     assert set(versions) == {RELEASE_VERSION}, f"stale pins in {relative}: {versions}"
 
@@ -56,7 +62,8 @@ def test_current_public_install_and_action_pins_match_release() -> None:
         if not path.is_file():
             continue
         relative = str(path.relative_to(ROOT)).replace("\\", "/")
-        versions = CURRENT_PIN.findall(read(relative))
+        content = read(relative)
+        versions = CURRENT_PIN.findall(content) + CURRENT_SHA_PIN.findall(content)
         if not versions:
             continue
         pinned_ci_files.add(path.name)
@@ -69,6 +76,7 @@ def test_current_public_install_and_action_pins_match_release() -> None:
         "buildkite.example.yml",
         "circleci.example.yml",
         "gitlab-ci.example.yml",
+        "multi-tool-gates.example.yml",
         "terraform-gate.example.yml",
     }
 
