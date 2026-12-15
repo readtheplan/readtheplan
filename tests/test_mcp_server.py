@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1491,7 +1492,7 @@ def test_create_server_registers_analyze_plan_tool(monkeypatch) -> None:
 
             return decorator
 
-    monkeypatch.setattr("readtheplan.mcp_server._load_fastmcp", lambda: FakeFastMCP)
+    monkeypatch.setattr("readtheplan.mcp_server._load_mcp_server", lambda: FakeFastMCP)
 
     server = create_server()
 
@@ -2713,22 +2714,8 @@ def test_analyze_plan_allows_path_inside_root(monkeypatch, tmp_path) -> None:
 # ── stdio integration test ────────────────────────────────────────────
 
 
-def _importable(name: str) -> bool:
-    try:
-        __import__(name)
-        return True
-    except ModuleNotFoundError:
-        return False
-
-
-def _cli_on_path() -> bool:
-    import shutil
-
-    return shutil.which("readtheplan") is not None
-
-
 pytestmark_stdio = pytest.mark.skipif(
-    not (_importable("mcp.server.fastmcp") and _cli_on_path()),
+    find_spec("mcp") is None or shutil.which("readtheplan") is None,
     reason="mcp optional dep or readtheplan CLI not on PATH (pip install -e .[mcp])",
 )
 
@@ -2766,6 +2753,7 @@ def _mcp_initialize(proc: subprocess.Popen) -> dict:
     }
     response = _send_jsonrpc(proc, init_req)
     assert "result" in response, f"Initialize failed: {response}"
+    assert response["result"]["serverInfo"]["name"] == "readtheplan"
     # send initialized notification
     notif = {"jsonrpc": "2.0", "method": "notifications/initialized"}
     proc.stdin.write((json.dumps(notif) + "\n").encode("utf-8"))  # type: ignore[union-attr]
