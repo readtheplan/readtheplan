@@ -1,11 +1,11 @@
 {
   "schema": "readtheplan-scan-baseline-v1",
   "maximum_risk_counts": {
-    "safe": 16,
-    "review": 159,
-    "dangerous": 157,
+    "safe": 17,
+    "review": 169,
+    "dangerous": 160,
     "irreversible": 0
   },
   "maximum_errors": 0,
-  "minimum_scanned_files": 12
+  "minimum_scanned_files": 13
 }
