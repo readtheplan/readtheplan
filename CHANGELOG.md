@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-14
+
+### Changed
+- Framework-enabled project scans reuse the parser and packaged control catalogs
+  across files. Large plans also reuse work when classifying repeated changes.
+- The Docker image builds the checked-out source and runs as a non-root user.
+- The minimum supported python-hcl2 version is now 8.1.2. The upper bound remains
+  below 9. Optional signing requires sigstore 4.4.0 or newer within the 4.x series.
+- CI examples pin actions to full commit hashes. The site build uses Eleventy 3.1.8.
+
+### Fixed
+- Production deployments now verify the served revision and critical static files.
+  Site health checks also cover the health, version and chat validation endpoints.
+
 ## [0.5.1] — 2026-12-11
 
 ### Fixed

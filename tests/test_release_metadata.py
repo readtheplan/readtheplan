@@ -5,8 +5,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_VERSION = "0.5.1"
-RELEASE_DATE = "2026-12-11"
+RELEASE_VERSION = "0.5.2"
+RELEASE_DATE = "2026-12-14"
 CURRENT_PIN = re.compile(
     r"(?:readtheplan/readtheplan@v|readtheplan==|readtheplan@)(0\.\d+\.\d+)"
 )
@@ -109,11 +109,17 @@ def test_release_notes_and_support_matrix_are_rolled_forward() -> None:
     )
     assert changelog.startswith(expected_prefix)
     release_notes, previous_notes = changelog.split(f"## [{RELEASE_VERSION}]", 1)[1].split(
-        "## [0.5.0]", 1
+        "## [0.5.1]", 1
     )
+    assert "### Changed" in release_notes
     assert "### Fixed" in release_notes
-    for topic in ("setup wizard", "playground", "CI wrapper", "Custom control additions"):
+    for topic in ("project scans", "Docker image", "python-hcl2", "Production deployments"):
         assert topic in release_notes
+
+    patch_notes, previous_notes = previous_notes.split("## [0.5.0]", 1)
+    assert "### Fixed" in patch_notes
+    for topic in ("setup wizard", "playground", "CI wrapper", "Custom control additions"):
+        assert topic in patch_notes
 
     previous_notes = previous_notes.split("## [0.4.0]", 1)[0]
     assert "truthful coverage semantics" in previous_notes
