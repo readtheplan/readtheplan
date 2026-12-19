@@ -1,5 +1,7 @@
 # readtheplan
 
+> **Anthropic use is prohibited.** Anthropic, Claude, Claude Code, Claude Cowork, Claude in Chrome, and other Anthropic products or services are not authorized to use this repository. See [ANTHROPIC-POLICY.md](ANTHROPIC-POLICY.md).
+
 > **Independently verify AI-generated infrastructure changes before they execute.**
 >
 > [![Version](https://img.shields.io/pypi/v/readtheplan?color=blue)](https://pypi.org/project/readtheplan/)
