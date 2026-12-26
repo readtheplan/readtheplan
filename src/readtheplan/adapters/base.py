@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from readtheplan.plan import ResourceChange
-from readtheplan.rules import RuleResult, apply_resource_rules
 
 
 @dataclass(frozen=True)
@@ -51,6 +50,8 @@ class BaseAdapter(ABC):
 
     def _apply_resource_rules(self, rc: ResourceChange, raw: dict[str, Any], *, tool_name: str = "Terraform") -> ResourceChange:  # noqa: E501
         """Hooks into the shared rules engine for resource-specific risk escalation."""
+        from readtheplan.rules import RuleResult, apply_resource_rules
+
         # Baseline result from the adapter's normalization
         baseline = RuleResult(risk=rc.risk, explanation=rc.explanation)
 

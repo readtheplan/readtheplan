@@ -303,10 +303,11 @@ class KubernetesInputError(ValueError):
 
 
 def _validate_yaml_events(source: str) -> None:
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     nodes = 0
     depth = 0
     try:
-        for event in yaml.parse(source, Loader=yaml.SafeLoader):
+        for event in yaml.parse(source, Loader=loader):
             if isinstance(event, yaml.events.DocumentStartEvent):
                 nodes += 1
             if isinstance(event, (yaml.events.MappingStartEvent, yaml.events.SequenceStartEvent)):
@@ -385,8 +386,9 @@ def parse_kubernetes_input(source: str) -> dict[str, Any]:
         raise KubernetesInputError("nesting depth limit exceeded") from exc
     except json.JSONDecodeError:
         _validate_yaml_events(source)
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
         try:
-            documents = list(yaml.safe_load_all(source))
+            documents = list(yaml.load_all(source, Loader=loader))
         except (yaml.YAMLError, RecursionError) as exc:
             raise KubernetesInputError("invalid YAML syntax") from exc
         if not any(document is not None for document in documents):

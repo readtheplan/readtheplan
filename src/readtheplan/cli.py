@@ -6,36 +6,206 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from functools import lru_cache
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, TextIO, cast
+from typing import TYPE_CHECKING, Any, TextIO, cast
 
-from readtheplan.agent_gate import agent_gate_to_dict
-from readtheplan.controls import (
-    CatalogSchemaError,
-    ControlCatalog,
-    FrameworkNotFoundError,
-    available_frameworks,
-    load_catalog,
-)
-from readtheplan.evidence import EvidenceError, Reviewer, build_evidence
-from readtheplan.evolution import get_engine
-from readtheplan.overlays import (
-    Overlay,
-    OverlayError,
-    apply_overlay_to_catalog,
-    apply_overlay_to_change,
-    load_overlay,
-)
-from readtheplan.plan import PlanError, PlanSummary, analyze_plan_file, load_plan
-from readtheplan.rules import RISK_ORDER
-from readtheplan.signing import (
-    SigningError,
-    VerificationError,
-    sign_envelope,
-    verify_envelope,
-)
-from readtheplan.summary import summary_to_dict
+from readtheplan._risk import RISK_ORDER
+
+if TYPE_CHECKING:
+    from readtheplan.controls import ControlCatalog
+    from readtheplan.overlays import Overlay
+    from readtheplan.plan import PlanSummary
+
+
+def get_engine() -> Any:
+    """Lazy wrapper preserving monkeypatchability of ``readtheplan.cli.get_engine``."""
+    from readtheplan.evolution import get_engine as _get_engine
+
+    return _get_engine()
+
+
+def sign_envelope(*args: Any, **kwargs: Any) -> Any:
+    """Lazy wrapper preserving monkeypatchability of ``readtheplan.cli.sign_envelope``."""
+    from readtheplan.signing import sign_envelope as _sign_envelope
+
+    return _sign_envelope(*args, **kwargs)
+
+
+class _LazyVersionAction(argparse.Action):
+    """Defer package metadata and git lookup until ``--version`` is requested."""
+
+    def __init__(
+        self,
+        option_strings: Sequence[str],
+        dest: str = argparse.SUPPRESS,
+        default: Any = argparse.SUPPRESS,
+        help: str = "show program's version number and exit",
+        *,
+        include_git: bool = True,
+    ) -> None:
+        super().__init__(
+            option_strings=option_strings,
+            dest=dest,
+            default=default,
+            nargs=0,
+            help=help,
+        )
+        self._include_git = include_git
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        formatter = parser._get_formatter()
+        version_text = _package_version(include_git=self._include_git).replace("%", "%%")
+        formatter.add_text(f"%(prog)s {version_text}")
+        parser._print_message(formatter.format_help(), sys.stdout)
+        parser.exit()
+
+
+def _requests_help(tokens: Sequence[str]) -> bool:
+    """Return True if any token is ``-h`` or an abbreviation of ``--help``."""
+    return any(
+        token == "-h" or (token.startswith("--h") and "--help".startswith(token))
+        for token in tokens
+    )
+
+
+def _fast_parse_args(
+    tokens: list[str],
+    *,
+    include_git_version: bool,
+) -> argparse.Namespace | None:
+    """Parse common single-subcommand invocations without building all 85+ subparsers."""
+    if not tokens:
+        return None
+    if tokens == ["--version"]:
+        return argparse.Namespace(
+            command="__version__",
+            func=lambda _args: _print_version_and_exit(include_git=include_git_version),
+        )
+    cmd = tokens[0]
+    if cmd.startswith("-") or _requests_help(tokens):
+        return None
+    if cmd == "agent-gate":
+        sub = argparse.ArgumentParser(prog="readtheplan agent-gate", add_help=False)
+        sub.add_argument("--framework")
+        sub.add_argument("--mode", choices=("kernel", "self-improving"), default="kernel")
+        sub.add_argument("plan_file")
+        args = sub.parse_args(tokens[1:])
+        args.command = cmd
+        args.func = _agent_gate
+        return args
+    handler = _SIMPLE_ADAPTER_HANDLERS().get(cmd)
+    if handler is not None:
+        sub = argparse.ArgumentParser(prog=f"readtheplan {cmd}", add_help=False)
+        sub.add_argument("--framework")
+        sub.add_argument("input_file")
+        args = sub.parse_args(tokens[1:])
+        args.command = cmd
+        args.func = handler
+        return args
+    return None
+
+
+def _print_version_and_exit(*, include_git: bool) -> int:
+    print(f"readtheplan {_package_version(include_git=include_git)}")
+    raise SystemExit(0)
+
+
+@lru_cache(maxsize=1)
+def _SIMPLE_ADAPTER_HANDLERS() -> dict[str, Callable[[argparse.Namespace], int]]:
+    """Map single-file adapter subcommands (`[--framework] input_file`) to handlers."""
+    return {
+        "cloudformation": _cloudformation_gate,
+        "cdk": _cdk_gate,
+        "azure": _azure_gate,
+        "bicep": _bicep_gate,
+        "kubernetes": _kubernetes_gate,
+        "pulumi": _pulumi_gate,
+        "pulumi-project": _pulumi_project_gate,
+        "ansible": _ansible_gate,
+        "ansible-project": _ansible_project_gate,
+        "jenkins": _jenkins_gate,
+        "teamcity": _teamcity_gate,
+        "jenkins-jcasc": _jenkins_jcasc_gate,
+        "jenkins-project": _jenkins_project_gate,
+        "chef": _chef_gate,
+        "chef-project": _chef_project_gate,
+        "inspec": _inspec_gate,
+        "puppet": _puppet_gate,
+        "puppet-project": _puppet_project_gate,
+        "github-actions": _pipeline_gate,
+        "gitlab-ci": _pipeline_gate,
+        "circleci": _pipeline_gate,
+        "azure-pipelines": _pipeline_gate,
+        "bitbucket-pipelines": _pipeline_gate,
+        "buildkite": _pipeline_gate,
+        "travis-ci": _pipeline_gate,
+        "drone-ci": _pipeline_gate,
+        "woodpecker-ci": _pipeline_gate,
+        "concourse": _pipeline_gate,
+        "bamboo": _pipeline_gate,
+        "codebuild": _cloud_ci_gate,
+        "cloud-build": _cloud_ci_gate,
+        "codepipeline": _cloud_ci_gate,
+        "atlantis": _atlantis_gate,
+        "docker-compose": _workload_gate,
+        "nomad": _workload_gate,
+        "packer": _packer_gate,
+        "skaffold": _skaffold_gate,
+        "devspace": _devspace_gate,
+        "tilt": _tiltfile_gate,
+        "cue": _cue_gate,
+        "jsonnet": _jsonnet_gate,
+        "tanka": _jsonnet_gate,
+        "helmfile": _helmfile_gate,
+        "terramate": _terramate_gate,
+        "spacelift": _spacelift_gate,
+        "ytt": _carvel_gate,
+        "vendir": _carvel_gate,
+        "kbld": _carvel_gate,
+        "imgpkg": _carvel_gate,
+        "kapp": _carvel_gate,
+        "salt": _salt_gate,
+        "salt-project": _salt_project_gate,
+        "nix": _nix_gate,
+        "dsc": _dsc_gate,
+        "cfengine": _cfengine_gate,
+        "opa": _opa_gate,
+        "sentinel": _sentinel_gate,
+        "sops": _sops_gate,
+        "vagrant": _vagrant_gate,
+        "systemd": _systemd_gate,
+        "nginx": _proxy_config_gate,
+        "haproxy": _proxy_config_gate,
+        "envoy": _envoy_gate,
+        "traefik": _traefik_gate,
+        "grafana": _grafana_gate,
+        "vault": _hashicorp_gate,
+        "consul": _hashicorp_gate,
+        "loki": _loki_gate,
+        "caddy": _caddy_gate,
+        "terraform-config": _terraform_config_gate,
+        "terraform-stack": _terraform_stack_gate,
+        "terraform-lock": _terraform_lock_gate,
+        "terraform-state": _terraform_state_gate,
+        "terragrunt": _terraform_config_gate,
+        "helm": _helm_gate,
+        "kustomize": _kustomize_gate,
+        "crossplane": _crossplane_gate,
+        "serverless": _serverless_source_gate,
+        "sam": _serverless_source_gate,
+        "prometheus": _monitoring_gate,
+        "alertmanager": _monitoring_gate,
+        "otel-collector": _otel_collector_gate,
+        "cloud-init": _cloud_init_gate,
+        "docker-bake": _docker_bake_gate,
+        "dockerfile": _dockerfile_gate,
+    }
 
 
 def main(
@@ -43,12 +213,15 @@ def main(
     *,
     include_git_version: bool = True,
 ) -> int:
-    parser = (
-        _build_parser(include_git_version=True)
-        if include_git_version
-        else _cached_parser_without_git_version()
-    )
-    args = parser.parse_args(argv)
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    args = _fast_parse_args(tokens, include_git_version=include_git_version)
+    if args is None:
+        parser = (
+            _build_parser(include_git_version=True)
+            if include_git_version
+            else _cached_parser_without_git_version()
+        )
+        args = parser.parse_args(tokens)
     func = getattr(args, "evolution_func", None) or cast(
         "Callable[[argparse.Namespace], int]", args.func
     )
@@ -86,8 +259,8 @@ def _build_parser(*, include_git_version: bool = True) -> argparse.ArgumentParse
     )
     parser.add_argument(
         "--version",
-        action="version",
-        version=f"%(prog)s {_package_version(include_git=include_git_version)}",
+        action=_LazyVersionAction,
+        include_git=include_git_version,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -135,7 +308,7 @@ def _build_parser(*, include_git_version: bool = True) -> argparse.ArgumentParse
     )
     analyze.add_argument(
         "--agent-id",
-        default=_default_agent_id(),
+        default=None,
         help="Agent ID for evidence attestation.",
     )
     analyze.add_argument(
@@ -1146,6 +1319,8 @@ def _build_parser(*, include_git_version: bool = True) -> argparse.ArgumentParse
 
 
 def _framework_help_list() -> str:
+    from readtheplan.controls import available_frameworks
+
     frameworks = available_frameworks()
     if not frameworks:
         return "none packaged"
@@ -1153,6 +1328,8 @@ def _framework_help_list() -> str:
 
 
 def _default_agent_id() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
     try:
         package_version = version("readtheplan")
     except PackageNotFoundError:
@@ -1161,6 +1338,8 @@ def _default_agent_id() -> str:
 
 
 def _package_version(*, include_git: bool = True) -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
     try:
         pkg_version = version("readtheplan")
     except PackageNotFoundError:
@@ -1186,6 +1365,8 @@ def _package_version(*, include_git: bool = True) -> str:
 
 
 def _analyze(args: argparse.Namespace) -> int:
+    from readtheplan.plan import PlanError, analyze_plan_file
+
     if args.sign and not args.evidence:
         print("Error: --sign requires --evidence", file=sys.stderr)
         return 1
@@ -1193,18 +1374,31 @@ def _analyze(args: argparse.Namespace) -> int:
         print("Error: --evidence requires --framework", file=sys.stderr)
         return 1
 
-    try:
-        overlay_items = tuple(load_overlay(path) for path in args.rules_file)
-    except OverlayError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
+    overlay_items: tuple[Overlay, ...] = ()
+    if args.rules_file:
+        from readtheplan.overlays import OverlayError, load_overlay
+
+        try:
+            overlay_items = tuple(load_overlay(path) for path in args.rules_file)
+        except OverlayError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
 
     catalog: ControlCatalog | None = None
     if args.framework:
+        from readtheplan.controls import (
+            CatalogSchemaError,
+            FrameworkNotFoundError,
+            load_catalog,
+        )
+
         try:
             catalog = load_catalog(args.framework)
-            for overlay in overlay_items:
-                catalog = apply_overlay_to_catalog(catalog, overlay)
+            if overlay_items:
+                from readtheplan.overlays import apply_overlay_to_catalog
+
+                for overlay in overlay_items:
+                    catalog = apply_overlay_to_catalog(catalog, overlay)
         except (CatalogSchemaError, FrameworkNotFoundError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
@@ -1280,13 +1474,18 @@ def _analyze(args: argparse.Namespace) -> int:
             )
 
     if args.evidence:
+        from readtheplan.evidence import EvidenceError, Reviewer, build_evidence
+        from readtheplan.signing import SigningError
+
         assert catalog is not None
         try:
             evidence = build_evidence(
                 plan_summary=summary,
                 plan_json=plan_bytes,
                 catalog=catalog,
-                agent_id=args.agent_id,
+                agent_id=(
+                    args.agent_id if args.agent_id is not None else _default_agent_id()
+                ),
                 reviewer=(
                     Reviewer(id=args.reviewer_id, kind=args.reviewer_kind)
                     if args.reviewer_id
@@ -1373,8 +1572,16 @@ def _fail_on_exit_code(summary: PlanSummary, threshold: str | None) -> int:
 
 
 def _agent_gate(args: argparse.Namespace) -> int:
+    from readtheplan.plan import PlanError, analyze_plan_file
+
     catalog: ControlCatalog | None = None
     if args.framework:
+        from readtheplan.controls import (
+            CatalogSchemaError,
+            FrameworkNotFoundError,
+            load_catalog,
+        )
+
         try:
             catalog = load_catalog(args.framework)
         except (CatalogSchemaError, FrameworkNotFoundError) as exc:
@@ -1405,6 +1612,8 @@ def _agent_gate_payload(
     mode: str,
 ) -> dict[str, object]:
     """Build a gate payload, constructing evolution state only when requested."""
+    from readtheplan.agent_gate import agent_gate_to_dict
+
     evolution_engine = get_engine() if mode == "self-improving" else None
     return agent_gate_to_dict(
         summary,
@@ -1416,8 +1625,10 @@ def _agent_gate_payload(
 
 def _cloudformation_gate(args: argparse.Namespace) -> int:
     """Emit the agent-gate contract for a CloudFormation Change Set / template diff."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.cloudformation import analyze_cloudformation
+    from readtheplan.adapters.cloudformation import (
+        CloudFormationAdapter,
+        analyze_cloudformation,
+    )
 
     try:
         data = json.loads(Path(args.input_file).read_text(encoding="utf-8"))
@@ -1435,8 +1646,10 @@ def _cloudformation_gate(args: argparse.Namespace) -> int:
         print("Error: input must be a JSON object", file=sys.stderr)
         return 1
 
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "cloudformation":
+    if not CloudFormationAdapter().can_handle(data):
+        from readtheplan.adapters import detect_adapter
+
+        adapter = detect_adapter(data)
         detected = adapter.adapter_name if adapter else "none"
         print(
             f"Error: input not recognized as a supported IaC format (detected: {detected})",
@@ -1444,13 +1657,9 @@ def _cloudformation_gate(args: argparse.Namespace) -> int:
         )
         return 1
 
-    catalog: ControlCatalog | None = None
-    if args.framework:
-        try:
-            catalog = load_catalog(args.framework)
-        except (CatalogSchemaError, FrameworkNotFoundError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
+    catalog = _adapter_catalog(args.framework)
+    if args.framework and catalog is None:
+        return 1
 
     gate = analyze_cloudformation(data, catalog=catalog)
     json.dump(gate, sys.stdout, indent=2)
@@ -1494,8 +1703,8 @@ def _cdk_gate(args: argparse.Namespace) -> int:
 
 def _kubernetes_gate(args: argparse.Namespace) -> int:
     """Emit the agent-gate contract for a Kubernetes manifest diff."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.kubernetes import (
+        KubernetesAdapter,
         KubernetesInputError,
         analyze_kubernetes,
         parse_kubernetes_input,
@@ -1512,8 +1721,10 @@ def _kubernetes_gate(args: argparse.Namespace) -> int:
         print(f"Error: invalid Kubernetes input: {exc}", file=sys.stderr)
         return 1
 
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "kubernetes":
+    if not KubernetesAdapter().can_handle(data):
+        from readtheplan.adapters import detect_adapter
+
+        adapter = detect_adapter(data)
         detected = adapter.adapter_name if adapter else "none"
         print(
             f"Error: input not recognized as a supported IaC format (detected: {detected})",
@@ -1521,13 +1732,9 @@ def _kubernetes_gate(args: argparse.Namespace) -> int:
         )
         return 1
 
-    catalog: ControlCatalog | None = None
-    if args.framework:
-        try:
-            catalog = load_catalog(args.framework)
-        except (CatalogSchemaError, FrameworkNotFoundError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
+    catalog = _adapter_catalog(args.framework)
+    if args.framework and catalog is None:
+        return 1
 
     gate = analyze_kubernetes(data, catalog=catalog)
     json.dump(gate, sys.stdout, indent=2)
@@ -1542,8 +1749,7 @@ def _kubernetes_gate(args: argparse.Namespace) -> int:
 
 def _azure_gate(args: argparse.Namespace) -> int:
     """Emit the agent-gate contract for Azure Bicep/ARM What-If JSON."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.azure import analyze_azure_whatif
+    from readtheplan.adapters.azure import AzureWhatIfAdapter, analyze_azure_whatif
 
     try:
         data = json.loads(Path(args.input_file).read_text(encoding="utf-8"))
@@ -1560,8 +1766,7 @@ def _azure_gate(args: argparse.Namespace) -> int:
         print("Error: Azure What-If input must be a JSON object", file=sys.stderr)
         return 1
 
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "azure":
+    if not AzureWhatIfAdapter().can_handle(data):
         print("Error: input not recognized as Azure deployment What-If output", file=sys.stderr)
         return 1
 
@@ -1660,8 +1865,8 @@ def _ansible_project_gate(args: argparse.Namespace) -> int:
 
 def _pulumi_gate(args: argparse.Namespace) -> int:
     """Emit the agent-gate contract for Pulumi preview output."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.pulumi import (
+        PulumiAdapter,
         PulumiPreviewError,
         analyze_pulumi,
         parse_pulumi_preview,
@@ -1679,8 +1884,7 @@ def _pulumi_gate(args: argparse.Namespace) -> int:
         print(f"Error: invalid Pulumi preview JSON: {exc}", file=sys.stderr)
         return 1
 
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "pulumi":
+    if not PulumiAdapter().can_handle(data):
         print("Error: input not recognized as Pulumi preview output", file=sys.stderr)
         return 1
 
@@ -1722,8 +1926,7 @@ def _pulumi_project_gate(args: argparse.Namespace) -> int:
 
 def _jenkins_gate(args: argparse.Namespace) -> int:
     """Emit the agent-gate contract for a Jenkinsfile."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.jenkins import analyze_jenkins
+    from readtheplan.adapters.jenkins import JenkinsAdapter, analyze_jenkins
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -1732,8 +1935,7 @@ def _jenkins_gate(args: argparse.Namespace) -> int:
         return 1
 
     data = {"jenkinsfile": source}
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "jenkins":
+    if not JenkinsAdapter().can_handle(data):
         print("Error: input not recognized as a Jenkins pipeline", file=sys.stderr)
         return 1
 
@@ -1745,8 +1947,7 @@ def _jenkins_gate(args: argparse.Namespace) -> int:
 
 def _teamcity_gate(args: argparse.Namespace) -> int:
     """Emit the agent-gate contract for TeamCity Kotlin DSL."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.teamcity import analyze_teamcity
+    from readtheplan.adapters.teamcity import TeamCityAdapter, analyze_teamcity
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -1755,8 +1956,7 @@ def _teamcity_gate(args: argparse.Namespace) -> int:
         return 1
 
     data = {"teamcity": source}
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "teamcity":
+    if not TeamCityAdapter().can_handle(data):
         print("Error: input not recognized as TeamCity Kotlin DSL", file=sys.stderr)
         return 1
 
@@ -1914,8 +2114,7 @@ def _inspec_gate(args: argparse.Namespace) -> int:
 
 def _puppet_gate(args: argparse.Namespace) -> int:
     """Emit the agent-gate contract for a Puppet manifest."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.puppet import analyze_puppet
+    from readtheplan.adapters.puppet import PuppetAdapter, analyze_puppet
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -1923,8 +2122,7 @@ def _puppet_gate(args: argparse.Namespace) -> int:
         print(f"Error: cannot read {args.input_file}: {exc}", file=sys.stderr)
         return 1
     data = {"puppet_manifest": source}
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "puppet":
+    if not PuppetAdapter().can_handle(data):
         print("Error: input not recognized as a Puppet manifest", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -1964,7 +2162,6 @@ def _puppet_project_gate(args: argparse.Namespace) -> int:
 
 def _pipeline_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for supported CI workflow YAML."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.pipelines import (
         AzurePipelinesAdapter,
         BambooAdapter,
@@ -2006,9 +2203,8 @@ def _pipeline_gate(args: argparse.Namespace) -> int:
         print(f"Error: invalid {args.command} pipeline YAML: {exc}", file=sys.stderr)
         return 1
 
-    adapter = detect_adapter(data)
-    expected = adapters[args.command]
-    if adapter is None or not isinstance(adapter, expected):
+    adapter = adapters[args.command]()
+    if not adapter.can_handle(data):
         print(f"Error: input not recognized as {args.command} configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2019,7 +2215,6 @@ def _pipeline_gate(args: argparse.Namespace) -> int:
 
 def _cloud_ci_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for cloud-native CI/CD configuration."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.cloud_ci import (
         CloudCIInputError,
         CodeBuildAdapter,
@@ -2045,9 +2240,8 @@ def _cloud_ci_gate(args: argparse.Namespace) -> int:
         print(f"Error: invalid {args.command} configuration: {exc}", file=sys.stderr)
         return 1
 
-    adapter = detect_adapter(data)
-    expected = adapters[args.command]
-    if adapter is None or not isinstance(adapter, expected):
+    adapter = adapters[args.command]()
+    if not adapter.can_handle(data):
         print(f"Error: input not recognized as {args.command} configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2058,8 +2252,8 @@ def _cloud_ci_gate(args: argparse.Namespace) -> int:
 
 def _atlantis_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Atlantis repo-level or server-side YAML."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.atlantis import (
+        AtlantisAdapter,
         AtlantisInputError,
         analyze_atlantis,
         parse_atlantis_config,
@@ -2075,8 +2269,7 @@ def _atlantis_gate(args: argparse.Namespace) -> int:
     except AtlantisInputError as exc:
         print(f"Error: invalid Atlantis configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "atlantis":
+    if not AtlantisAdapter().can_handle(data):
         print("Error: input not recognized as Atlantis configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2087,7 +2280,6 @@ def _atlantis_gate(args: argparse.Namespace) -> int:
 
 def _workload_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for Compose and Nomad artifacts."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.workloads import (
         DockerComposeAdapter,
         NomadPlanAdapter,
@@ -2113,8 +2305,8 @@ def _workload_gate(args: argparse.Namespace) -> int:
         print(f"Error: invalid {args.command} input: {exc}", file=sys.stderr)
         return 1
 
-    adapter = detect_adapter(data)
-    if adapter is None or not isinstance(adapter, expected):
+    adapter = expected()
+    if not adapter.can_handle(data):
         print(f"Error: input not recognized as {args.command} configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2125,8 +2317,8 @@ def _workload_gate(args: argparse.Namespace) -> int:
 
 def _packer_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for Packer template or inspect output."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.packer import (
+        PackerInspectAdapter,
         PackerInspectError,
         analyze_packer,
         parse_packer,
@@ -2142,8 +2334,7 @@ def _packer_gate(args: argparse.Namespace) -> int:
     except PackerInspectError as exc:
         print(f"Error: invalid Packer input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "packer":
+    if not PackerInspectAdapter().can_handle(data):
         print("Error: input not recognized as Packer template or inspect output", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2154,8 +2345,12 @@ def _packer_gate(args: argparse.Namespace) -> int:
 
 def _skaffold_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for Skaffold configuration."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.skaffold import SkaffoldInputError, analyze_skaffold, parse_skaffold
+    from readtheplan.adapters.skaffold import (
+        SkaffoldAdapter,
+        SkaffoldInputError,
+        analyze_skaffold,
+        parse_skaffold,
+    )
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -2167,8 +2362,7 @@ def _skaffold_gate(args: argparse.Namespace) -> int:
     except SkaffoldInputError as exc:
         print(f"Error: invalid Skaffold input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "skaffold":
+    if not SkaffoldAdapter().can_handle(data):
         print("Error: input not recognized as Skaffold configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2179,8 +2373,8 @@ def _skaffold_gate(args: argparse.Namespace) -> int:
 
 def _devspace_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for DevSpace configuration."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.devspace import (
+        DevSpaceAdapter,
         DevSpaceInputError,
         analyze_devspace,
         parse_devspace,
@@ -2196,8 +2390,7 @@ def _devspace_gate(args: argparse.Namespace) -> int:
     except DevSpaceInputError as exc:
         print(f"Error: invalid DevSpace input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "devspace":
+    if not DevSpaceAdapter().can_handle(data):
         print("Error: input not recognized as DevSpace configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2208,8 +2401,8 @@ def _devspace_gate(args: argparse.Namespace) -> int:
 
 def _tiltfile_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for Tiltfile source."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.tiltfile import (
+        TiltfileAdapter,
         TiltfileInputError,
         analyze_tiltfile,
         parse_tiltfile,
@@ -2225,8 +2418,7 @@ def _tiltfile_gate(args: argparse.Namespace) -> int:
     except TiltfileInputError as exc:
         print(f"Error: invalid Tiltfile input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "tilt":
+    if not TiltfileAdapter().can_handle(data):
         print("Error: input not recognized as Tiltfile configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2237,8 +2429,7 @@ def _tiltfile_gate(args: argparse.Namespace) -> int:
 
 def _cue_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for CUE source."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.cue import CueInputError, analyze_cue, parse_cue
+    from readtheplan.adapters.cue import CueAdapter, CueInputError, analyze_cue, parse_cue
 
     path = Path(args.input_file)
     try:
@@ -2251,8 +2442,7 @@ def _cue_gate(args: argparse.Namespace) -> int:
     except CueInputError as exc:
         print(f"Error: invalid CUE input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "cue":
+    if not CueAdapter().can_handle(data):
         print("Error: input not recognized as CUE configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2263,8 +2453,12 @@ def _cue_gate(args: argparse.Namespace) -> int:
 
 def _jsonnet_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for Jsonnet and Tanka artifacts."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.jsonnet import JsonnetInputError, analyze_jsonnet, parse_jsonnet
+    from readtheplan.adapters.jsonnet import (
+        JsonnetAdapter,
+        JsonnetInputError,
+        analyze_jsonnet,
+        parse_jsonnet,
+    )
 
     path = Path(args.input_file)
     try:
@@ -2277,8 +2471,7 @@ def _jsonnet_gate(args: argparse.Namespace) -> int:
     except JsonnetInputError as exc:
         print(f"Error: invalid Jsonnet/Tanka input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "jsonnet":
+    if not JsonnetAdapter().can_handle(data):
         print("Error: input not recognized as Jsonnet/Tanka configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2289,8 +2482,8 @@ def _jsonnet_gate(args: argparse.Namespace) -> int:
 
 def _helmfile_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for Helmfile state and lock files."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.helmfile import (
+        HelmfileAdapter,
         HelmfileInputError,
         analyze_helmfile,
         parse_helmfile,
@@ -2307,8 +2500,7 @@ def _helmfile_gate(args: argparse.Namespace) -> int:
     except HelmfileInputError as exc:
         print(f"Error: invalid Helmfile input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "helmfile":
+    if not HelmfileAdapter().can_handle(data):
         print("Error: input not recognized as Helmfile configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2319,8 +2511,8 @@ def _helmfile_gate(args: argparse.Namespace) -> int:
 
 def _terramate_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for Terramate configuration."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.terramate import (
+        TerramateAdapter,
         TerramateInputError,
         analyze_terramate,
         parse_terramate,
@@ -2337,8 +2529,7 @@ def _terramate_gate(args: argparse.Namespace) -> int:
     except TerramateInputError as exc:
         print(f"Error: invalid Terramate input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "terramate":
+    if not TerramateAdapter().can_handle(data):
         print("Error: input not recognized as Terramate configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2349,8 +2540,12 @@ def _terramate_gate(args: argparse.Namespace) -> int:
 
 def _carvel_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for the Carvel tool family."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.carvel import CarvelInputError, analyze_carvel, parse_carvel
+    from readtheplan.adapters.carvel import (
+        CarvelAdapter,
+        CarvelInputError,
+        analyze_carvel,
+        parse_carvel,
+    )
 
     path = Path(args.input_file)
     try:
@@ -2363,8 +2558,7 @@ def _carvel_gate(args: argparse.Namespace) -> int:
     except CarvelInputError as exc:
         print(f"Error: invalid Carvel input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "carvel":
+    if not CarvelAdapter().can_handle(data):
         print("Error: input not recognized as Carvel configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2375,8 +2569,8 @@ def _carvel_gate(args: argparse.Namespace) -> int:
 
 def _spacelift_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for Spacelift runtime configuration."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.spacelift import (
+        SpaceliftAdapter,
         SpaceliftInputError,
         analyze_spacelift,
         parse_spacelift,
@@ -2392,8 +2586,7 @@ def _spacelift_gate(args: argparse.Namespace) -> int:
     except SpaceliftInputError as exc:
         print(f"Error: invalid Spacelift input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "spacelift":
+    if not SpaceliftAdapter().can_handle(data):
         print("Error: input not recognized as Spacelift runtime configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2404,8 +2597,7 @@ def _spacelift_gate(args: argparse.Namespace) -> int:
 
 def _salt_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for a Salt SLS state file."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.salt import SaltInputError, analyze_salt, parse_salt_sls
+    from readtheplan.adapters.salt import SaltAdapter, SaltInputError, analyze_salt, parse_salt_sls
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -2417,8 +2609,7 @@ def _salt_gate(args: argparse.Namespace) -> int:
     except SaltInputError as exc:
         print(f"Error: invalid Salt SLS input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "salt":
+    if not SaltAdapter().can_handle(data):
         print("Error: input not recognized as a Salt SLS state", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2618,8 +2809,8 @@ def _sops_gate(args: argparse.Namespace) -> int:
 
 def _vagrant_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for a Vagrantfile."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.vagrant import (
+        VagrantAdapter,
         VagrantInputError,
         analyze_vagrant,
         parse_vagrantfile,
@@ -2635,8 +2826,7 @@ def _vagrant_gate(args: argparse.Namespace) -> int:
     except VagrantInputError as exc:
         print(f"Error: invalid Vagrantfile input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "vagrant":
+    if not VagrantAdapter().can_handle(data):
         print("Error: input not recognized as a Vagrantfile", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2647,8 +2837,8 @@ def _vagrant_gate(args: argparse.Namespace) -> int:
 
 def _cloud_init_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for cloud-init user-data."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.cloud_init import (
+        CloudInitAdapter,
         CloudInitInputError,
         analyze_cloud_init,
         parse_cloud_init,
@@ -2664,8 +2854,7 @@ def _cloud_init_gate(args: argparse.Namespace) -> int:
     except CloudInitInputError as exc:
         print(f"Error: invalid cloud-init input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "cloud-init":
+    if not CloudInitAdapter().can_handle(data):
         print("Error: input not recognized as cloud-init user-data", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2676,8 +2865,8 @@ def _cloud_init_gate(args: argparse.Namespace) -> int:
 
 def _systemd_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for a systemd unit file."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.systemd import (
+        SystemdUnitAdapter,
         SystemdUnitInputError,
         analyze_systemd,
         parse_systemd_unit,
@@ -2693,8 +2882,7 @@ def _systemd_gate(args: argparse.Namespace) -> int:
     except SystemdUnitInputError as exc:
         print(f"Error: invalid systemd unit input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "systemd":
+    if not SystemdUnitAdapter().can_handle(data):
         print("Error: input not recognized as a systemd unit", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2705,8 +2893,8 @@ def _systemd_gate(args: argparse.Namespace) -> int:
 
 def _traefik_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Traefik YAML, JSON, or TOML."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.traefik import (
+        TraefikAdapter,
         TraefikInputError,
         analyze_traefik,
         parse_traefik_config,
@@ -2722,8 +2910,7 @@ def _traefik_gate(args: argparse.Namespace) -> int:
     except TraefikInputError as exc:
         print(f"Error: invalid Traefik configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "traefik":
+    if not TraefikAdapter().can_handle(data):
         print("Error: input not recognized as Traefik configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2734,8 +2921,8 @@ def _traefik_gate(args: argparse.Namespace) -> int:
 
 def _grafana_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Grafana INI or provisioning YAML/JSON."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.grafana import (
+        GrafanaAdapter,
         GrafanaInputError,
         analyze_grafana,
         parse_grafana_config,
@@ -2751,8 +2938,7 @@ def _grafana_gate(args: argparse.Namespace) -> int:
     except GrafanaInputError as exc:
         print(f"Error: invalid Grafana configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "grafana":
+    if not GrafanaAdapter().can_handle(data):
         print("Error: input not recognized as Grafana configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2763,9 +2949,10 @@ def _grafana_gate(args: argparse.Namespace) -> int:
 
 def _hashicorp_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Vault or Consul HCL/JSON configuration."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.hashicorp import (
+        ConsulAdapter,
         HashiCorpInputError,
+        VaultAdapter,
         analyze_hashicorp,
         parse_hashicorp_config,
     )
@@ -2780,8 +2967,8 @@ def _hashicorp_gate(args: argparse.Namespace) -> int:
     except HashiCorpInputError as exc:
         print(f"Error: invalid {args.command} configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != args.command:
+    adapter = VaultAdapter() if args.command == "vault" else ConsulAdapter()
+    if not adapter.can_handle(data):
         print(f"Error: input not recognized as {args.command} configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2792,8 +2979,12 @@ def _hashicorp_gate(args: argparse.Namespace) -> int:
 
 def _loki_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Grafana Loki YAML configuration."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.loki import LokiInputError, analyze_loki, parse_loki_config
+    from readtheplan.adapters.loki import (
+        LokiAdapter,
+        LokiInputError,
+        analyze_loki,
+        parse_loki_config,
+    )
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -2805,8 +2996,7 @@ def _loki_gate(args: argparse.Namespace) -> int:
     except LokiInputError as exc:
         print(f"Error: invalid Loki configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "loki":
+    if not LokiAdapter().can_handle(data):
         print("Error: input not recognized as Loki configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2817,8 +3007,12 @@ def _loki_gate(args: argparse.Namespace) -> int:
 
 def _caddy_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Caddyfile or native Caddy JSON."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.caddy import CaddyInputError, analyze_caddy, parse_caddy_config
+    from readtheplan.adapters.caddy import (
+        CaddyAdapter,
+        CaddyInputError,
+        analyze_caddy,
+        parse_caddy_config,
+    )
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -2830,8 +3024,7 @@ def _caddy_gate(args: argparse.Namespace) -> int:
     except CaddyInputError as exc:
         print(f"Error: invalid Caddy configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "caddy":
+    if not CaddyAdapter().can_handle(data):
         print("Error: input not recognized as Caddy configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2842,9 +3035,10 @@ def _caddy_gate(args: argparse.Namespace) -> int:
 
 def _terraform_config_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Terraform config or Terragrunt HCL/JSON."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.terraform_config import (
+        TerraformConfigAdapter,
         TerraformConfigInputError,
+        TerragruntAdapter,
         analyze_terraform_config,
         parse_terraform_config,
     )
@@ -2859,8 +3053,12 @@ def _terraform_config_gate(args: argparse.Namespace) -> int:
     except TerraformConfigInputError as exc:
         print(f"Error: invalid {args.command} configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != args.command:
+    adapter = (
+        TerraformConfigAdapter()
+        if args.command == "terraform-config"
+        else TerragruntAdapter()
+    )
+    if not adapter.can_handle(data):
         print(f"Error: input not recognized as {args.command} configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2928,8 +3126,12 @@ def _terraform_state_gate(args: argparse.Namespace) -> int:
 
 def _helm_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Helm chart metadata, values, or template source."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.helm import HelmInputError, analyze_helm, parse_helm_source
+    from readtheplan.adapters.helm import (
+        HelmAdapter,
+        HelmInputError,
+        analyze_helm,
+        parse_helm_source,
+    )
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -2941,8 +3143,7 @@ def _helm_gate(args: argparse.Namespace) -> int:
     except HelmInputError as exc:
         print(f"Error: invalid Helm source: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "helm":
+    if not HelmAdapter().can_handle(data):
         print("Error: input not recognized as Helm source", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2953,8 +3154,8 @@ def _helm_gate(args: argparse.Namespace) -> int:
 
 def _kustomize_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Kustomize source configuration."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.kustomize import (
+        KustomizeAdapter,
         KustomizeInputError,
         analyze_kustomize,
         parse_kustomization,
@@ -2970,8 +3171,7 @@ def _kustomize_gate(args: argparse.Namespace) -> int:
     except KustomizeInputError as exc:
         print(f"Error: invalid Kustomize source: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "kustomize":
+    if not KustomizeAdapter().can_handle(data):
         print("Error: input not recognized as Kustomize source", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -2982,8 +3182,8 @@ def _kustomize_gate(args: argparse.Namespace) -> int:
 
 def _crossplane_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Crossplane package and resource source."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.crossplane import (
+        CrossplaneAdapter,
         CrossplaneInputError,
         analyze_crossplane,
         parse_crossplane_input,
@@ -2999,8 +3199,7 @@ def _crossplane_gate(args: argparse.Namespace) -> int:
     except CrossplaneInputError as exc:
         print(f"Error: invalid Crossplane source: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "crossplane":
+    if not CrossplaneAdapter().can_handle(data):
         print("Error: input not recognized as Crossplane source", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -3011,8 +3210,9 @@ def _crossplane_gate(args: argparse.Namespace) -> int:
 
 def _serverless_source_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Serverless Framework or AWS SAM source."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.serverless import (
+        SamTemplateAdapter,
+        ServerlessFrameworkAdapter,
         ServerlessInputError,
         analyze_sam,
         analyze_serverless,
@@ -3031,8 +3231,12 @@ def _serverless_source_gate(args: argparse.Namespace) -> int:
     except ServerlessInputError as exc:
         print(f"Error: invalid {args.command} source: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != args.command:
+    adapter = (
+        ServerlessFrameworkAdapter()
+        if args.command == "serverless"
+        else SamTemplateAdapter()
+    )
+    if not adapter.can_handle(data):
         print(f"Error: input not recognized as {args.command} source", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -3044,8 +3248,8 @@ def _serverless_source_gate(args: argparse.Namespace) -> int:
 
 def _otel_collector_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for OpenTelemetry Collector YAML."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.otel_collector import (
+        OTelCollectorAdapter,
         OTelCollectorInputError,
         analyze_otel_collector,
         parse_otel_collector_config,
@@ -3061,8 +3265,7 @@ def _otel_collector_gate(args: argparse.Namespace) -> int:
     except OTelCollectorInputError as exc:
         print(f"Error: invalid OpenTelemetry Collector configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "otel-collector":
+    if not OTelCollectorAdapter().can_handle(data):
         print("Error: input not recognized as Collector configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -3073,9 +3276,10 @@ def _otel_collector_gate(args: argparse.Namespace) -> int:
 
 def _monitoring_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Prometheus or Alertmanager YAML."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.monitoring import (
+        AlertmanagerAdapter,
         MonitoringInputError,
+        PrometheusAdapter,
         analyze_monitoring,
         parse_monitoring_config,
     )
@@ -3090,8 +3294,10 @@ def _monitoring_gate(args: argparse.Namespace) -> int:
     except MonitoringInputError as exc:
         print(f"Error: invalid {args.command} configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != args.command:
+    adapter = (
+        PrometheusAdapter() if args.command == "prometheus" else AlertmanagerAdapter()
+    )
+    if not adapter.can_handle(data):
         print(f"Error: input not recognized as {args.command} configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -3102,8 +3308,12 @@ def _monitoring_gate(args: argparse.Namespace) -> int:
 
 def _envoy_gate(args: argparse.Namespace) -> int:
     """Emit the shared gate for Envoy bootstrap or config_dump data."""
-    from readtheplan.adapters import detect_adapter
-    from readtheplan.adapters.envoy import EnvoyInputError, analyze_envoy, parse_envoy_config
+    from readtheplan.adapters.envoy import (
+        EnvoyAdapter,
+        EnvoyInputError,
+        analyze_envoy,
+        parse_envoy_config,
+    )
 
     try:
         source = Path(args.input_file).read_text(encoding="utf-8")
@@ -3115,8 +3325,7 @@ def _envoy_gate(args: argparse.Namespace) -> int:
     except EnvoyInputError as exc:
         print(f"Error: invalid Envoy configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "envoy":
+    if not EnvoyAdapter().can_handle(data):
         print("Error: input not recognized as Envoy configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -3127,8 +3336,9 @@ def _envoy_gate(args: argparse.Namespace) -> int:
 
 def _proxy_config_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for NGINX or HAProxy configuration."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.proxy_configs import (
+        HAProxyAdapter,
+        NginxAdapter,
         ProxyConfigInputError,
         analyze_proxy_config,
         parse_haproxy_config,
@@ -3147,8 +3357,8 @@ def _proxy_config_gate(args: argparse.Namespace) -> int:
     except ProxyConfigInputError as exc:
         print(f"Error: invalid {ecosystem} configuration: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != ecosystem:
+    adapter = NginxAdapter() if ecosystem == "nginx" else HAProxyAdapter()
+    if not adapter.can_handle(data):
         print(f"Error: input not recognized as {ecosystem} configuration", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -3217,8 +3427,8 @@ def _terraform_stack_gate(args: argparse.Namespace) -> int:
 
 def _dockerfile_gate(args: argparse.Namespace) -> int:
     """Emit the shared agent-gate contract for a Dockerfile/Containerfile."""
-    from readtheplan.adapters import detect_adapter
     from readtheplan.adapters.dockerfile import (
+        DockerfileAdapter,
         DockerfileInputError,
         analyze_dockerfile,
         parse_dockerfile,
@@ -3234,8 +3444,7 @@ def _dockerfile_gate(args: argparse.Namespace) -> int:
     except DockerfileInputError as exc:
         print(f"Error: invalid Dockerfile input: {exc}", file=sys.stderr)
         return 1
-    adapter = detect_adapter(data)
-    if adapter is None or adapter.adapter_name != "dockerfile":
+    if not DockerfileAdapter().can_handle(data):
         print("Error: input not recognized as a Dockerfile", file=sys.stderr)
         return 1
     catalog = _adapter_catalog(args.framework)
@@ -3247,6 +3456,12 @@ def _dockerfile_gate(args: argparse.Namespace) -> int:
 def _adapter_catalog(framework: str | None) -> ControlCatalog | None:
     if not framework:
         return None
+    from readtheplan.controls import (
+        CatalogSchemaError,
+        FrameworkNotFoundError,
+        load_catalog,
+    )
+
     try:
         return load_catalog(framework)
     except (CatalogSchemaError, FrameworkNotFoundError) as exc:
@@ -3266,6 +3481,8 @@ def _write_adapter_gate(gate: dict[str, Any]) -> int:
 
 
 def _verify(args: argparse.Namespace) -> int:
+    from readtheplan.signing import VerificationError, verify_envelope
+
     try:
         envelope_bytes = Path(args.envelope).read_bytes()
     except OSError as exc:
@@ -3322,6 +3539,9 @@ def _apply_overlays_to_summary(
     *,
     plan_account_id: str | None,
 ) -> PlanSummary:
+    from readtheplan.overlays import apply_overlay_to_change
+    from readtheplan.plan import PlanSummary
+
     changes = []
     for change in summary.resource_changes:
         out = change
@@ -3343,7 +3563,12 @@ def _apply_overlays_to_summary(
 
 
 def _plan_account_id(plan_file: str | Path, plan_data: dict | None = None) -> str | None:
-    data = plan_data if plan_data is not None else load_plan(plan_file)
+    if plan_data is None:
+        from readtheplan.plan import load_plan
+
+        data = load_plan(plan_file)
+    else:
+        data = plan_data
     for key in ("account_id", "aws_account_id"):
         value = data.get(key)
         if value is not None:
@@ -3362,6 +3587,8 @@ def _summary_to_dict(
     summary: PlanSummary,
     catalog: ControlCatalog | None,
 ) -> dict[str, object]:
+    from readtheplan.summary import summary_to_dict
+
     return summary_to_dict(summary, catalog)
 
 

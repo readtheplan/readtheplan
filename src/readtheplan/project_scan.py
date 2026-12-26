@@ -12,14 +12,15 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from readtheplan._risk import RISK_ORDER
 from readtheplan.adapters.ansible_code import ansible_code_metadata
 from readtheplan.adapters.bolt_content import bolt_task_implementation_language
 from readtheplan.adapters.puppet_external_fact import puppet_external_fact_metadata
 from readtheplan.adapters.puppet_ruby import puppet_ruby_metadata
-from readtheplan.rules import RISK_ORDER
 
 PROJECT_SCAN_SCHEMA = "rtp-agent-gate-v1"
 PROJECT_SCAN_ADAPTER = "project-scan"
@@ -910,8 +911,9 @@ def _open_posix_input(path: Path, before: os.stat_result) -> int:
         os.close(directory_descriptor)
 
 
-def _windows_final_path_from_descriptor(descriptor: int) -> str | None:
-    """Return the raw final Windows path opened by ``descriptor``."""
+@lru_cache(maxsize=1)
+def _windows_final_path_api() -> tuple[Any, Any, Any] | None:
+    """Resolve kernel32 GetFinalPathNameByHandleW once per process."""
     try:
         import ctypes
         import msvcrt
@@ -927,16 +929,28 @@ def _windows_final_path_from_descriptor(descriptor: int) -> str | None:
             wintypes.DWORD,
         ]
         get_final_path.restype = wintypes.DWORD
-        handle = msvcrt.get_osfhandle(descriptor)
+        return (get_final_path, msvcrt.get_osfhandle, ctypes.create_unicode_buffer)
+    except (AttributeError, ImportError, OSError, TypeError, ValueError):
+        return None
+
+
+def _windows_final_path_from_descriptor(descriptor: int) -> str | None:
+    """Return the raw final Windows path opened by ``descriptor``."""
+    api = _windows_final_path_api()
+    if api is None:
+        return None
+    get_final_path, get_osfhandle, create_unicode_buffer = api
+    try:
+        handle = get_osfhandle(descriptor)
         size = get_final_path(handle, None, 0, 0)
         if size == 0:
             return None
-        buffer = ctypes.create_unicode_buffer(size + 1)
+        buffer = create_unicode_buffer(size + 1)
         written = get_final_path(handle, buffer, len(buffer), 0)
         if written == 0 or written >= len(buffer):
             return None
         return buffer.value
-    except (AttributeError, ImportError, OSError, OverflowError, TypeError, ValueError):
+    except (AttributeError, OSError, OverflowError, TypeError, ValueError):
         return None
 
 
@@ -1261,6 +1275,7 @@ def scan_discovered_inputs(
         raise ProjectScanError("max_file_bytes must be at least 1")
     results: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    use_in_memory_terraform = _analyze_input is _default_analyze_input
     try:
         with ExitStack() as cleanup:
             snapshot_root: Path | None = None
@@ -1289,6 +1304,19 @@ def scan_discovered_inputs(
                     continue
                 if len(source) > max_file_bytes:
                     errors.append(_scan_error(item, "file-too-large"))
+                    continue
+                if use_in_memory_terraform and item.tool == "terraform":
+                    snapshot_paths.add(snapshot_key)
+                    payload = _analyze_terraform_bytes(
+                        source,
+                        relative_path=item.relative_path,
+                        framework=framework,
+                    )
+                    del source
+                    if payload is None:
+                        errors.append(_scan_error(item, "analysis-failed"))
+                        continue
+                    results.append(_file_result(item, payload))
                     continue
                 if snapshot_root is None:
                     temporary = cleanup.enter_context(
@@ -1370,6 +1398,57 @@ def _safe_windows_filename_component(component: str) -> bool:
     return basename not in _WINDOWS_RESERVED_FILENAMES
 
 
+def _analyze_terraform_bytes(
+    source: bytes,
+    *,
+    relative_path: str,
+    framework: str | None,
+) -> dict[str, Any] | None:
+    """Analyze one TOCTOU-bounded Terraform plan snapshot directly in memory."""
+    from readtheplan.agent_gate import agent_gate_to_dict
+    from readtheplan.plan import PlanError, analyze_plan_file
+
+    catalog = None
+    if framework:
+        from readtheplan.controls import (
+            CatalogSchemaError,
+            FrameworkNotFoundError,
+            load_catalog,
+        )
+
+        try:
+            catalog = load_catalog(framework)
+        except (CatalogSchemaError, FrameworkNotFoundError):
+            return None
+
+    try:
+        raw = source.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not raw.strip():
+        return None
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    try:
+        summary = analyze_plan_file(
+            data,
+            use_rules=True,
+            _original_path=Path(relative_path),
+        )
+    except (PlanError, RecursionError, ValueError):
+        return None
+
+    payload = agent_gate_to_dict(summary, catalog, mode="kernel")
+    if not isinstance(payload, dict) or not isinstance(payload.get("risk_counts"), dict):
+        return None
+    return payload
+
+
 def _analyze_input(item: DiscoveredInput, *, framework: str | None) -> dict[str, Any] | None:
     from readtheplan.cli import main
 
@@ -1394,6 +1473,9 @@ def _analyze_input(item: DiscoveredInput, *, framework: str | None) -> dict[str,
     if not isinstance(payload, dict) or not isinstance(payload.get("risk_counts"), dict):
         return None
     return payload
+
+
+_default_analyze_input = _analyze_input
 
 
 def _scan_error(item: DiscoveredInput, code: str) -> dict[str, str]:

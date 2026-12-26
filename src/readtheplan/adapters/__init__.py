@@ -1,104 +1,172 @@
 from __future__ import annotations
 
-from importlib.metadata import entry_points
+import threading
+from importlib import import_module
 from typing import Any
 
-from readtheplan.adapters.ansible import AnsibleAdapter
-from readtheplan.adapters.ansible_project import AnsibleProjectAdapter
-from readtheplan.adapters.atlantis import AtlantisAdapter
-from readtheplan.adapters.azure import AzureWhatIfAdapter
 from readtheplan.adapters.base import BaseAdapter
-from readtheplan.adapters.bicep import BicepAdapter
-from readtheplan.adapters.caddy import CaddyAdapter
-from readtheplan.adapters.carvel import CarvelAdapter
-from readtheplan.adapters.cdk import CdkAdapter
-from readtheplan.adapters.cfengine import CFEngineAdapter
-from readtheplan.adapters.chef import ChefAdapter
-from readtheplan.adapters.chef_project import ChefProjectAdapter
-from readtheplan.adapters.cloud_ci import (
-    CodeBuildAdapter,
-    CodePipelineAdapter,
-    GoogleCloudBuildAdapter,
-)
-from readtheplan.adapters.cloud_init import CloudInitAdapter
-from readtheplan.adapters.cloudformation import CloudFormationAdapter
-from readtheplan.adapters.crossplane import CrossplaneAdapter
-from readtheplan.adapters.cue import CueAdapter
-from readtheplan.adapters.devspace import DevSpaceAdapter
-from readtheplan.adapters.docker_bake import DockerBakeAdapter
-from readtheplan.adapters.dockerfile import DockerfileAdapter
-from readtheplan.adapters.dsc import DscAdapter
-from readtheplan.adapters.envoy import EnvoyAdapter
-from readtheplan.adapters.grafana import GrafanaAdapter
-from readtheplan.adapters.hashicorp import ConsulAdapter, VaultAdapter
-from readtheplan.adapters.helm import HelmAdapter
-from readtheplan.adapters.helmfile import HelmfileAdapter
-from readtheplan.adapters.inspec import InSpecAdapter
-from readtheplan.adapters.jenkins import JenkinsAdapter
-from readtheplan.adapters.jenkins_jcasc import JenkinsJCasCAdapter
-from readtheplan.adapters.jenkins_project import JenkinsProjectAdapter
-from readtheplan.adapters.jsonnet import JsonnetAdapter
-from readtheplan.adapters.kubernetes import KubernetesAdapter
-from readtheplan.adapters.kustomize import KustomizeAdapter
-from readtheplan.adapters.loki import LokiAdapter
-from readtheplan.adapters.monitoring import AlertmanagerAdapter, PrometheusAdapter
-from readtheplan.adapters.nix import NixProjectAdapter
-from readtheplan.adapters.opa import OPAAdapter
-from readtheplan.adapters.otel_collector import OTelCollectorAdapter
-from readtheplan.adapters.packer import PackerInspectAdapter
-from readtheplan.adapters.pipelines import (
-    AzurePipelinesAdapter,
-    BambooAdapter,
-    BitbucketPipelinesAdapter,
-    BuildkiteAdapter,
-    CircleCIAdapter,
-    ConcourseAdapter,
-    DroneCIAdapter,
-    GitHubActionsAdapter,
-    GitLabCIAdapter,
-    TravisCIAdapter,
-    WoodpeckerCIAdapter,
-)
-from readtheplan.adapters.proxy_configs import HAProxyAdapter, NginxAdapter
-from readtheplan.adapters.pulumi import PulumiAdapter
-from readtheplan.adapters.pulumi_project import PulumiProjectAdapter
-from readtheplan.adapters.puppet import PuppetAdapter
-from readtheplan.adapters.puppet_project import PuppetProjectAdapter
-from readtheplan.adapters.salt import SaltAdapter
-from readtheplan.adapters.salt_project import SaltProjectAdapter
-from readtheplan.adapters.sentinel import SentinelAdapter
-from readtheplan.adapters.serverless import SamTemplateAdapter, ServerlessFrameworkAdapter
-from readtheplan.adapters.skaffold import SkaffoldAdapter
-from readtheplan.adapters.sops import SOPSAdapter
-from readtheplan.adapters.spacelift import SpaceliftAdapter
-from readtheplan.adapters.systemd import SystemdUnitAdapter
-from readtheplan.adapters.teamcity import TeamCityAdapter
-from readtheplan.adapters.terraform_config import TerraformConfigAdapter, TerragruntAdapter
-from readtheplan.adapters.terraform_lock import TerraformLockAdapter
-from readtheplan.adapters.terraform_stack import TerraformStackAdapter
-from readtheplan.adapters.terraform_state import TerraformStateAdapter
-from readtheplan.adapters.terramate import TerramateAdapter
-from readtheplan.adapters.tiltfile import TiltfileAdapter
-from readtheplan.adapters.traefik import TraefikAdapter
-from readtheplan.adapters.vagrant import VagrantAdapter
-from readtheplan.adapters.workloads import DockerComposeAdapter, NomadPlanAdapter
 
 #: Entry point group external packages use to contribute adapters.
 ADAPTER_ENTRY_POINT_GROUP = "readtheplan.adapters"
 
+# Built-in adapters in deterministic detection precedence order:
+# (adapter_name, module_path, class_name)
+_BUILTIN_ADAPTER_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("cloudformation", "readtheplan.adapters.cloudformation", "CloudFormationAdapter"),
+    ("crossplane", "readtheplan.adapters.crossplane", "CrossplaneAdapter"),
+    ("cue", "readtheplan.adapters.cue", "CueAdapter"),
+    ("caddy", "readtheplan.adapters.caddy", "CaddyAdapter"),
+    ("carvel", "readtheplan.adapters.carvel", "CarvelAdapter"),
+    ("cdk", "readtheplan.adapters.cdk", "CdkAdapter"),
+    ("atlantis", "readtheplan.adapters.atlantis", "AtlantisAdapter"),
+    ("cloud-init", "readtheplan.adapters.cloud_init", "CloudInitAdapter"),
+    ("docker-bake", "readtheplan.adapters.docker_bake", "DockerBakeAdapter"),
+    ("dockerfile", "readtheplan.adapters.dockerfile", "DockerfileAdapter"),
+    ("dsc", "readtheplan.adapters.dsc", "DscAdapter"),
+    ("devspace", "readtheplan.adapters.devspace", "DevSpaceAdapter"),
+    ("envoy", "readtheplan.adapters.envoy", "EnvoyAdapter"),
+    ("grafana", "readtheplan.adapters.grafana", "GrafanaAdapter"),
+    ("vault", "readtheplan.adapters.hashicorp", "VaultAdapter"),
+    ("consul", "readtheplan.adapters.hashicorp", "ConsulAdapter"),
+    ("kubernetes", "readtheplan.adapters.kubernetes", "KubernetesAdapter"),
+    ("helm", "readtheplan.adapters.helm", "HelmAdapter"),
+    ("helmfile", "readtheplan.adapters.helmfile", "HelmfileAdapter"),
+    ("inspec", "readtheplan.adapters.inspec", "InSpecAdapter"),
+    ("kustomize", "readtheplan.adapters.kustomize", "KustomizeAdapter"),
+    ("loki", "readtheplan.adapters.loki", "LokiAdapter"),
+    ("prometheus", "readtheplan.adapters.monitoring", "PrometheusAdapter"),
+    ("alertmanager", "readtheplan.adapters.monitoring", "AlertmanagerAdapter"),
+    ("otel-collector", "readtheplan.adapters.otel_collector", "OTelCollectorAdapter"),
+    ("nix", "readtheplan.adapters.nix", "NixProjectAdapter"),
+    ("opa", "readtheplan.adapters.opa", "OPAAdapter"),
+    ("ansible", "readtheplan.adapters.ansible", "AnsibleAdapter"),
+    ("ansible-project", "readtheplan.adapters.ansible_project", "AnsibleProjectAdapter"),
+    ("jenkins", "readtheplan.adapters.jenkins", "JenkinsAdapter"),
+    ("jenkins-jcasc", "readtheplan.adapters.jenkins_jcasc", "JenkinsJCasCAdapter"),
+    ("jenkins-project", "readtheplan.adapters.jenkins_project", "JenkinsProjectAdapter"),
+    ("jsonnet", "readtheplan.adapters.jsonnet", "JsonnetAdapter"),
+    ("chef", "readtheplan.adapters.chef", "ChefAdapter"),
+    ("chef-project", "readtheplan.adapters.chef_project", "ChefProjectAdapter"),
+    ("cfengine", "readtheplan.adapters.cfengine", "CFEngineAdapter"),
+    ("puppet", "readtheplan.adapters.puppet", "PuppetAdapter"),
+    ("puppet-project", "readtheplan.adapters.puppet_project", "PuppetProjectAdapter"),
+    ("pulumi", "readtheplan.adapters.pulumi", "PulumiAdapter"),
+    ("pulumi-project", "readtheplan.adapters.pulumi_project", "PulumiProjectAdapter"),
+    ("nginx", "readtheplan.adapters.proxy_configs", "NginxAdapter"),
+    ("haproxy", "readtheplan.adapters.proxy_configs", "HAProxyAdapter"),
+    ("azure", "readtheplan.adapters.azure", "AzureWhatIfAdapter"),
+    ("bicep", "readtheplan.adapters.bicep", "BicepAdapter"),
+    ("github-actions", "readtheplan.adapters.pipelines", "GitHubActionsAdapter"),
+    ("azure-pipelines", "readtheplan.adapters.pipelines", "AzurePipelinesAdapter"),
+    ("bitbucket-pipelines", "readtheplan.adapters.pipelines", "BitbucketPipelinesAdapter"),
+    ("buildkite", "readtheplan.adapters.pipelines", "BuildkiteAdapter"),
+    ("gitlab-ci", "readtheplan.adapters.pipelines", "GitLabCIAdapter"),
+    ("circleci", "readtheplan.adapters.pipelines", "CircleCIAdapter"),
+    ("travis-ci", "readtheplan.adapters.pipelines", "TravisCIAdapter"),
+    ("drone-ci", "readtheplan.adapters.pipelines", "DroneCIAdapter"),
+    ("woodpecker-ci", "readtheplan.adapters.pipelines", "WoodpeckerCIAdapter"),
+    ("concourse", "readtheplan.adapters.pipelines", "ConcourseAdapter"),
+    ("bamboo", "readtheplan.adapters.pipelines", "BambooAdapter"),
+    ("teamcity", "readtheplan.adapters.teamcity", "TeamCityAdapter"),
+    ("codebuild", "readtheplan.adapters.cloud_ci", "CodeBuildAdapter"),
+    ("cloud-build", "readtheplan.adapters.cloud_ci", "GoogleCloudBuildAdapter"),
+    ("codepipeline", "readtheplan.adapters.cloud_ci", "CodePipelineAdapter"),
+    ("docker-compose", "readtheplan.adapters.workloads", "DockerComposeAdapter"),
+    ("nomad", "readtheplan.adapters.workloads", "NomadPlanAdapter"),
+    ("packer", "readtheplan.adapters.packer", "PackerInspectAdapter"),
+    ("salt", "readtheplan.adapters.salt", "SaltAdapter"),
+    ("salt-project", "readtheplan.adapters.salt_project", "SaltProjectAdapter"),
+    ("serverless", "readtheplan.adapters.serverless", "ServerlessFrameworkAdapter"),
+    ("sam", "readtheplan.adapters.serverless", "SamTemplateAdapter"),
+    ("sentinel", "readtheplan.adapters.sentinel", "SentinelAdapter"),
+    ("skaffold", "readtheplan.adapters.skaffold", "SkaffoldAdapter"),
+    ("spacelift", "readtheplan.adapters.spacelift", "SpaceliftAdapter"),
+    ("sops", "readtheplan.adapters.sops", "SOPSAdapter"),
+    ("systemd", "readtheplan.adapters.systemd", "SystemdUnitAdapter"),
+    ("terraform-config", "readtheplan.adapters.terraform_config", "TerraformConfigAdapter"),
+    ("terraform-lock", "readtheplan.adapters.terraform_lock", "TerraformLockAdapter"),
+    ("terraform-state", "readtheplan.adapters.terraform_state", "TerraformStateAdapter"),
+    ("terraform-stack", "readtheplan.adapters.terraform_stack", "TerraformStackAdapter"),
+    ("terramate", "readtheplan.adapters.terramate", "TerramateAdapter"),
+    ("tilt", "readtheplan.adapters.tiltfile", "TiltfileAdapter"),
+    ("terragrunt", "readtheplan.adapters.terraform_config", "TerragruntAdapter"),
+    ("traefik", "readtheplan.adapters.traefik", "TraefikAdapter"),
+    ("vagrant", "readtheplan.adapters.vagrant", "VagrantAdapter"),
+)
+
+_BUILTIN_BY_NAME: dict[str, tuple[str, str]] = {
+    name: (module_path, class_name)
+    for name, module_path, class_name in _BUILTIN_ADAPTER_SPECS
+}
+_BUILTIN_CLASS_EXPORTS: dict[str, tuple[str, str]] = {
+    class_name: (module_path, class_name)
+    for _, module_path, class_name in _BUILTIN_ADAPTER_SPECS
+}
+
 _registry: dict[str, BaseAdapter] = {}
+_registry_lock = threading.RLock()
+_all_adapters_loaded = False
 
 
 def register_adapter(adapter: BaseAdapter) -> None:
-    _registry[adapter.adapter_name] = adapter
+    with _registry_lock:
+        _registry[adapter.adapter_name] = adapter
+
+
+def _load_builtin_adapter(name: str) -> BaseAdapter:
+    with _registry_lock:
+        existing = _registry.get(name)
+        if existing is not None:
+            return existing
+        module_path, class_name = _BUILTIN_BY_NAME[name]
+        cls = getattr(import_module(module_path), class_name)
+        adapter = cls()
+        _registry[adapter.adapter_name] = adapter
+        return adapter
+
+
+def _ensure_all_adapters_loaded() -> None:
+    """Populate all built-in adapters (in canonical order) plus external entry points."""
+    global _all_adapters_loaded
+    if _all_adapters_loaded:
+        return
+    with _registry_lock:
+        if _all_adapters_loaded:
+            return
+        # Build canonical ordering completely before replacing registry contents,
+        # and finish external entry-point loading before marking loaded.
+        pre_registered = dict(_registry)
+        ordered: dict[str, BaseAdapter] = {}
+        for name, module_path, class_name in _BUILTIN_ADAPTER_SPECS:
+            existing = pre_registered.pop(name, None)
+            if existing is not None:
+                ordered[name] = existing
+            else:
+                cls = getattr(import_module(module_path), class_name)
+                ordered[name] = cls()
+        ordered.update(pre_registered)
+        _registry.clear()
+        _registry.update(ordered)
+        load_entry_point_adapters()
+        _all_adapters_loaded = True
 
 
 def get_adapter(name: str) -> BaseAdapter:
-    return _registry[name]
+    with _registry_lock:
+        if name in _registry:
+            return _registry[name]
+    if name in _BUILTIN_BY_NAME:
+        return _load_builtin_adapter(name)
+    _ensure_all_adapters_loaded()
+    with _registry_lock:
+        return _registry[name]
 
 
 def detect_adapter(input_data: dict[str, Any]) -> BaseAdapter | None:
-    for adapter in _registry.values():
+    _ensure_all_adapters_loaded()
+    with _registry_lock:
+        adapters = tuple(_registry.values())
+    for adapter in adapters:
         if adapter.can_handle(input_data):
             return adapter
     return None
@@ -114,6 +182,8 @@ def load_entry_point_adapters() -> list[str]:
     is isolated and never breaks import of the core package. Returns the list of
     discovered entry point names.
     """
+    from importlib.metadata import entry_points
+
     discovered: list[str] = []
     try:
         eps = entry_points(group=ADAPTER_ENTRY_POINT_GROUP)
@@ -133,172 +203,24 @@ def load_entry_point_adapters() -> list[str]:
     return discovered
 
 
-# Auto-register builtin adapters, then discover external plugins (best-effort).
-register_adapter(CloudFormationAdapter())
-register_adapter(CrossplaneAdapter())
-register_adapter(CueAdapter())
-register_adapter(CaddyAdapter())
-register_adapter(CarvelAdapter())
-register_adapter(CdkAdapter())
-register_adapter(AtlantisAdapter())
-register_adapter(CloudInitAdapter())
-register_adapter(DockerBakeAdapter())
-register_adapter(DockerfileAdapter())
-register_adapter(DscAdapter())
-register_adapter(DevSpaceAdapter())
-register_adapter(EnvoyAdapter())
-register_adapter(GrafanaAdapter())
-register_adapter(VaultAdapter())
-register_adapter(ConsulAdapter())
-register_adapter(KubernetesAdapter())
-register_adapter(HelmAdapter())
-register_adapter(HelmfileAdapter())
-register_adapter(InSpecAdapter())
-register_adapter(KustomizeAdapter())
-register_adapter(LokiAdapter())
-register_adapter(PrometheusAdapter())
-register_adapter(AlertmanagerAdapter())
-register_adapter(OTelCollectorAdapter())
-register_adapter(NixProjectAdapter())
-register_adapter(OPAAdapter())
-register_adapter(AnsibleAdapter())
-register_adapter(AnsibleProjectAdapter())
-register_adapter(JenkinsAdapter())
-register_adapter(JenkinsJCasCAdapter())
-register_adapter(JenkinsProjectAdapter())
-register_adapter(JsonnetAdapter())
-register_adapter(ChefAdapter())
-register_adapter(ChefProjectAdapter())
-register_adapter(CFEngineAdapter())
-register_adapter(PuppetAdapter())
-register_adapter(PuppetProjectAdapter())
-register_adapter(PulumiAdapter())
-register_adapter(PulumiProjectAdapter())
-register_adapter(NginxAdapter())
-register_adapter(HAProxyAdapter())
-register_adapter(AzureWhatIfAdapter())
-register_adapter(BicepAdapter())
-register_adapter(GitHubActionsAdapter())
-register_adapter(AzurePipelinesAdapter())
-register_adapter(BitbucketPipelinesAdapter())
-register_adapter(BuildkiteAdapter())
-register_adapter(GitLabCIAdapter())
-register_adapter(CircleCIAdapter())
-register_adapter(TravisCIAdapter())
-register_adapter(DroneCIAdapter())
-register_adapter(WoodpeckerCIAdapter())
-register_adapter(ConcourseAdapter())
-register_adapter(BambooAdapter())
-register_adapter(TeamCityAdapter())
-register_adapter(CodeBuildAdapter())
-register_adapter(GoogleCloudBuildAdapter())
-register_adapter(CodePipelineAdapter())
-register_adapter(DockerComposeAdapter())
-register_adapter(NomadPlanAdapter())
-register_adapter(PackerInspectAdapter())
-register_adapter(SaltAdapter())
-register_adapter(SaltProjectAdapter())
-register_adapter(ServerlessFrameworkAdapter())
-register_adapter(SamTemplateAdapter())
-register_adapter(SentinelAdapter())
-register_adapter(SkaffoldAdapter())
-register_adapter(SpaceliftAdapter())
-register_adapter(SOPSAdapter())
-register_adapter(SystemdUnitAdapter())
-register_adapter(TerraformConfigAdapter())
-register_adapter(TerraformLockAdapter())
-register_adapter(TerraformStateAdapter())
-register_adapter(TerraformStackAdapter())
-register_adapter(TerramateAdapter())
-register_adapter(TiltfileAdapter())
-register_adapter(TerragruntAdapter())
-register_adapter(TraefikAdapter())
-register_adapter(VagrantAdapter())
-load_entry_point_adapters()
+def __getattr__(name: str) -> Any:
+    spec = _BUILTIN_CLASS_EXPORTS.get(name)
+    if spec is not None:
+        module_path, class_name = spec
+        value = getattr(import_module(module_path), class_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})
+
 
 __all__ = [
     "ADAPTER_ENTRY_POINT_GROUP",
-    "AnsibleAdapter",
-    "AnsibleProjectAdapter",
-    "AtlantisAdapter",
     "BaseAdapter",
-    "AzureWhatIfAdapter",
-    "AzurePipelinesAdapter",
-    "BambooAdapter",
-    "BicepAdapter",
-    "BitbucketPipelinesAdapter",
-    "BuildkiteAdapter",
-    "CaddyAdapter",
-    "CarvelAdapter",
-    "CdkAdapter",
-    "ChefAdapter",
-    "ChefProjectAdapter",
-    "CFEngineAdapter",
-    "CircleCIAdapter",
-    "ConcourseAdapter",
-    "CloudFormationAdapter",
-    "CodeBuildAdapter",
-    "CodePipelineAdapter",
-    "CrossplaneAdapter",
-    "CueAdapter",
-    "CloudInitAdapter",
-    "DockerBakeAdapter",
-    "DockerComposeAdapter",
-    "DockerfileAdapter",
-    "DscAdapter",
-    "DroneCIAdapter",
-    "DevSpaceAdapter",
-    "EnvoyAdapter",
-    "GrafanaAdapter",
-    "GoogleCloudBuildAdapter",
-    "HelmAdapter",
-    "HelmfileAdapter",
-    "InSpecAdapter",
-    "VaultAdapter",
-    "ConsulAdapter",
-    "JenkinsAdapter",
-    "JenkinsJCasCAdapter",
-    "JenkinsProjectAdapter",
-    "JsonnetAdapter",
-    "GitHubActionsAdapter",
-    "GitLabCIAdapter",
-    "KubernetesAdapter",
-    "KustomizeAdapter",
-    "LokiAdapter",
-    "PrometheusAdapter",
-    "AlertmanagerAdapter",
-    "OTelCollectorAdapter",
-    "NomadPlanAdapter",
-    "NginxAdapter",
-    "NixProjectAdapter",
-    "OPAAdapter",
-    "HAProxyAdapter",
-    "PackerInspectAdapter",
-    "PulumiAdapter",
-    "PulumiProjectAdapter",
-    "PuppetAdapter",
-    "PuppetProjectAdapter",
-    "SaltAdapter",
-    "SaltProjectAdapter",
-    "SamTemplateAdapter",
-    "ServerlessFrameworkAdapter",
-    "SentinelAdapter",
-    "SkaffoldAdapter",
-    "SOPSAdapter",
-    "SpaceliftAdapter",
-    "SystemdUnitAdapter",
-    "TerraformConfigAdapter",
-    "TerraformLockAdapter",
-    "TerraformStateAdapter",
-    "TerraformStackAdapter",
-    "TerramateAdapter",
-    "TiltfileAdapter",
-    "TeamCityAdapter",
-    "TerragruntAdapter",
-    "TraefikAdapter",
-    "TravisCIAdapter",
-    "VagrantAdapter",
-    "WoodpeckerCIAdapter",
+    *(class_name for _, _, class_name in _BUILTIN_ADAPTER_SPECS),
     "register_adapter",
     "get_adapter",
     "detect_adapter",

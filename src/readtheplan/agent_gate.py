@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from readtheplan.controls import ControlCatalog
-from readtheplan.evolution import EvolutionEngine
-from readtheplan.plan import PlanSummary, ResourceChange
-from readtheplan.rules import RISK_ORDER
+from readtheplan._risk import RISK_ORDER
+
+if TYPE_CHECKING:
+    from readtheplan.controls import ControlCatalog
+    from readtheplan.evolution import EvolutionEngine
+    from readtheplan.plan import PlanSummary, ResourceChange
 
 SCHEMA = "rtp-agent-gate-v1"
 SCHEMA_KERNEL = "rtp-kernel-v1"

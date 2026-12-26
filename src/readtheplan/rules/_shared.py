@@ -11,10 +11,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib.machinery import ModuleSpec
-from importlib.metadata import entry_points
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+
+from readtheplan._risk import RISK_ORDER
 
 # ── Rule registry ──────────────────────────────────────────────────────
 # Plugin authors can import `register_rule` from `readtheplan.rules` and
@@ -108,13 +109,7 @@ def register_cross_cutting(func: Callable, *, source: str | None = None) -> Call
 
 
 # ── Risk classification primitives ─────────────────────────────────────
-
-RISK_ORDER = {
-    "safe": 0,
-    "review": 1,
-    "dangerous": 2,
-    "irreversible": 3,
-}
+# RISK_ORDER is imported from readtheplan._risk as the single source of truth.
 
 
 @dataclass(frozen=True)
@@ -169,9 +164,30 @@ def apply_resource_rules(
     baseline: RuleResult,
     tool_name: str = "Terraform",
 ) -> RuleResult:
+    _ensure_entry_point_rules_loaded()
+    action_set = set(actions)
+    with _REGISTRY_LOCK:
+        rules = _rules_for_resource_type(resource_type)
     result = baseline
-    for candidate in _rule_candidates(resource_type, actions, change):
-        result = _max_result(result, candidate)
+    current_rank = RISK_ORDER.get(result.risk, RISK_ORDER["review"])
+    for func, src in rules:
+        found = func(resource_type, action_set, change)
+        if not found:
+            continue
+        if src == "builtin":
+            for candidate in found:
+                candidate_rank = RISK_ORDER.get(candidate.risk, RISK_ORDER["review"])
+                if candidate_rank >= current_rank:
+                    result = candidate
+                    current_rank = candidate_rank
+        else:
+            for candidate in found:
+                if candidate.source == "builtin":
+                    candidate = replace(candidate, source=src)
+                candidate_rank = RISK_ORDER.get(candidate.risk, RISK_ORDER["review"])
+                if candidate_rank >= current_rank:
+                    result = candidate
+                    current_rank = candidate_rank
     # Post-process: replace __TOOL__ sentinel with the actual tool name.
     # This avoids blind string-replace of "Terraform" which could
     # mangle compound names like "Terraform Cloud".
@@ -192,24 +208,42 @@ def _rule_candidates(
     change: dict[str, Any],
 ) -> list[RuleResult]:
     """Look up registered rule functions from the decorator-based registry."""
+    _ensure_entry_point_rules_loaded()
     action_set = set(actions)
     candidates: list[RuleResult] = []
     with _REGISTRY_LOCK:
         rules = _rules_for_resource_type(resource_type)
-    for func in rules:
-        candidates.extend(_stamp_source(func, func(resource_type, action_set, change)))
+    for func, src in rules:
+        found = func(resource_type, action_set, change)
+        if not found:
+            continue
+        if src == "builtin":
+            candidates.extend(found)
+        else:
+            candidates.extend(
+                r if r.source != "builtin" else replace(r, source=src) for r in found
+            )
 
     return candidates
 
 
 @lru_cache(maxsize=4096)
-def _rules_for_resource_type(resource_type: str) -> tuple[Callable, ...]:
+def _rules_for_resource_type(resource_type: str) -> tuple[tuple[Callable, str], ...]:
     """Snapshot exact and cross-cutting dispatch once per resource type.
 
     Call under _REGISTRY_LOCK so cache insertion cannot race registration
     or expose partial registrations while loading a module.
     """
-    return (*_RULE_REGISTRY.get(resource_type, ()), *_CROSS_CUTTING)
+    exact = _RULE_REGISTRY.get(resource_type)
+    if exact:
+        return tuple(
+            (func, getattr(func, "__rtp_source__", "builtin"))
+            for func in (*exact, *_CROSS_CUTTING)
+        )
+    return tuple(
+        (func, getattr(func, "__rtp_source__", "builtin"))
+        for func in _CROSS_CUTTING
+    )
 
 
 def _stamp_source(func: Callable, results: list[RuleResult]) -> list[RuleResult]:
@@ -764,6 +798,20 @@ _load_auto_rules()
 
 
 
+_entry_point_rules_loaded = False
+_entry_point_rules_loading = False
+
+
+def _ensure_entry_point_rules_loaded() -> None:
+    """Load external ``readtheplan.rules`` entry points once on first evaluation."""
+    if _entry_point_rules_loaded or _entry_point_rules_loading:
+        return
+    with _REGISTRY_LOCK:
+        if _entry_point_rules_loaded or _entry_point_rules_loading:
+            return
+        load_entry_point_rules()
+
+
 def load_entry_point_rules() -> list[str]:
     """Discover and register rules contributed by external packages via the
     ``readtheplan.rules`` entry point group.
@@ -777,24 +825,30 @@ def load_entry_point_rules() -> list[str]:
     never breaks import of the core package, and re-running never duplicates
     registrations. Returns the list of discovered entry point names.
     """
+    from importlib.metadata import entry_points
+
+    global _entry_point_rules_loaded, _entry_point_rules_loading
     discovered: list[str] = []
+    with _REGISTRY_LOCK:
+        if _entry_point_rules_loading:
+            return discovered
+        _entry_point_rules_loading = True
     try:
-        eps = entry_points(group=RULES_ENTRY_POINT_GROUP)
-    except Exception:
-        return discovered
-    for ep in eps:
         try:
-            with _source_context(ep.name):
-                obj = ep.load()
-                if callable(obj):
-                    obj()
-            discovered.append(ep.name)
+            eps = entry_points(group=RULES_ENTRY_POINT_GROUP)
         except Exception:
-            continue
-    return discovered
-
-
-# Discover external rule plugins (best-effort; idempotent). Builtins above are
-# already registered as "builtin"; entry points for them resolve to cached
-# modules and re-register nothing.
-load_entry_point_rules()
+            return discovered
+        for ep in eps:
+            try:
+                with _source_context(ep.name):
+                    obj = ep.load()
+                    if callable(obj):
+                        obj()
+                discovered.append(ep.name)
+            except Exception:
+                continue
+        return discovered
+    finally:
+        with _REGISTRY_LOCK:
+            _entry_point_rules_loading = False
+            _entry_point_rules_loaded = True
