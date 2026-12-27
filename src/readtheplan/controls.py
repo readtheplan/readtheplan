@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
 from importlib import resources
 from types import MappingProxyType
 from typing import Any
-
-import yaml
 
 
 class FrameworkNotFoundError(ValueError):
@@ -58,50 +56,68 @@ class ControlCatalog:
         repr=False,
         compare=False,
     )
+    _match_lookup: Callable[[str, str], tuple[ControlMatch, ...]] = field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _control_lookup: Callable[[str, str], tuple[ControlEntry, ...]] = field(
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
         # Cached packaged catalogs are shared process-wide. Copy and freeze the
-        # private index so one caller cannot alter later analyses.
-        object.__setattr__(self, "_mappings", MappingProxyType(dict(self._mappings)))
+        # private index so one caller cannot alter later analyses, and bind
+        # thread-safe bounded LRU lookups over the frozen mapping without
+        # referencing `self` (no reference cycles).
+        frozen = MappingProxyType(dict(self._mappings))
+        object.__setattr__(self, "_mappings", frozen)
+
+        @lru_cache(maxsize=4096)
+        def _lookup_matches(resource_type: str, action: str) -> tuple[ControlMatch, ...]:
+            seen: set[str] = set()
+            out: list[ControlMatch] = []
+            # Resource-specific mappings win so their detailed rationale is preserved.
+            # A catalog-wide wildcard supplies a heuristic framework baseline for
+            # adapters and providers that do not have a bespoke resource mapping yet.
+            for resource_key in (resource_type, "*"):
+                for mapping in frozen.get(resource_key, ()):
+                    if action not in mapping.actions and "*" not in mapping.actions:
+                        continue
+                    for control in mapping.controls:
+                        if control.id in seen:
+                            continue
+                        seen.add(control.id)
+                        out.append(
+                            ControlMatch(
+                                control=control,
+                                mapping_kind=mapping.mapping_kind,
+                                coverage_eligible=mapping.coverage_eligible,
+                            )
+                        )
+            return tuple(out)
+
+        @lru_cache(maxsize=4096)
+        def _lookup_controls(resource_type: str, action: str) -> tuple[ControlEntry, ...]:
+            return tuple(
+                match.control for match in _lookup_matches(resource_type, action)
+            )
+
+        object.__setattr__(self, "_match_lookup", _lookup_matches)
+        object.__setattr__(self, "_control_lookup", _lookup_controls)
 
     def control_matches_for(
         self, *, resource_type: str, actions: Sequence[str]
     ) -> tuple[ControlMatch, ...]:
-        action = _canonical_action(actions)
-        seen: set[str] = set()
-        out: list[ControlMatch] = []
-        # Resource-specific mappings win so their detailed rationale is preserved.
-        # A catalog-wide wildcard supplies a heuristic framework baseline for
-        # adapters and providers that do not have a bespoke resource mapping yet.
-        for resource_key in (resource_type, "*"):
-            for mapping in self._mappings.get(resource_key, ()):
-                if action not in mapping.actions and "*" not in mapping.actions:
-                    continue
-                for control in mapping.controls:
-                    if control.id in seen:
-                        continue
-                    seen.add(control.id)
-                    out.append(
-                        ControlMatch(
-                            control=control,
-                            mapping_kind=mapping.mapping_kind,
-                            coverage_eligible=mapping.coverage_eligible,
-                        )
-                    )
-        return tuple(out)
+        return self._match_lookup(resource_type, _canonical_action(actions))
 
     def controls_for(
         self, *, resource_type: str, actions: Sequence[str]
     ) -> tuple[ControlEntry, ...]:
         """Return all control annotations, including framework baselines."""
-
-        return tuple(
-            match.control
-            for match in self.control_matches_for(
-                resource_type=resource_type,
-                actions=actions,
-            )
-        )
+        return self._control_lookup(resource_type, _canonical_action(actions))
 
 
 def _canonical_action(actions: Sequence[str]) -> str:
@@ -148,8 +164,11 @@ def load_catalog(framework: str) -> ControlCatalog:
 
 
 def _load_from_path(path: Any) -> ControlCatalog:
+    import yaml
+
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
     except yaml.YAMLError as exc:
         raise CatalogSchemaError(f"{path}: invalid YAML: {exc}") from exc
     except OSError as exc:

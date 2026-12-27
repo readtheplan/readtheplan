@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import yaml
 
+from readtheplan._risk import RISK_ORDER
 from readtheplan.controls import (
     ControlCatalog,
     ControlEntry,
@@ -15,7 +16,6 @@ from readtheplan.controls import (
     _default_mapping_kind,
 )
 from readtheplan.plan import ResourceChange
-from readtheplan.rules import RISK_ORDER
 
 OVERLAY_SCHEMA = "rtp-overlay-v1"
 _MATCH_KEYS = frozenset({"resource_type", "address_prefix", "address", "account_id"})

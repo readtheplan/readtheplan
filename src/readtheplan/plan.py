@@ -6,9 +6,10 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from readtheplan.rules import RuleResult, action_explanation, apply_resource_rules
+if TYPE_CHECKING:
+    from readtheplan.rules import RuleResult
 
 
 class PlanError(ValueError):
@@ -123,8 +124,15 @@ def analyze_plan_file(path: str | Path | dict, *, use_rules: bool = True, _origi
     if not isinstance(resource_changes, list):
         raise PlanError("Terraform plan field 'resource_changes' must be a list")
 
+    apply_rules = None
+    if use_rules and resource_changes:
+        from readtheplan.rules import apply_resource_rules
+
+        apply_rules = apply_resource_rules
+
     changes = tuple(
-        _resource_change(item, use_rules=use_rules) for item in resource_changes
+        _resource_change(item, use_rules=use_rules, _apply_rules=apply_rules)
+        for item in resource_changes
     )
     terraform_version = data.get("terraform_version")
     if terraform_version is not None and not isinstance(terraform_version, str):
@@ -172,7 +180,12 @@ def analyze(
     return analyze_plan_file(plan, use_rules=use_rules)
 
 
-def _resource_change(item: Any, *, use_rules: bool = True) -> ResourceChange:
+def _resource_change(
+    item: Any,
+    *,
+    use_rules: bool = True,
+    _apply_rules: Any = None,
+) -> ResourceChange:
     if not isinstance(item, dict):
         return ResourceChange(
             address="<unknown>",
@@ -186,23 +199,29 @@ def _resource_change(item: Any, *, use_rules: bool = True) -> ResourceChange:
 
     address = _identifier(item.get("address"), "<unknown>")
     resource_type = _identifier(item.get("type"), "<unknown>")
-    change = item.get("change") if isinstance(item.get("change"), dict) else {}
-    actions = change.get("actions", ["unknown"])
+    change = item.get("change")
+    if not isinstance(change, dict):
+        change = {}
+    actions = change.get("actions")
     if not isinstance(actions, list):
         actions = ["unknown"]
 
     action_tuple = tuple(_identifier(action, "unknown") for action in actions)
     baseline = _baseline_for_actions(action_tuple)
-    result = (
-        apply_resource_rules(
+    if use_rules:
+        if _apply_rules is None:
+            from readtheplan.rules import apply_resource_rules
+
+            _apply_rules = apply_resource_rules
+
+        result = _apply_rules(
             resource_type=resource_type,
             actions=action_tuple,
             change=change,
             baseline=baseline,
         )
-        if use_rules
-        else baseline
-    )
+    else:
+        result = baseline
     return ResourceChange(
         address=address,
         resource_type=resource_type,
@@ -216,6 +235,7 @@ def _resource_change(item: Any, *, use_rules: bool = True) -> ResourceChange:
 @lru_cache(maxsize=64)
 def _baseline_for_actions(actions: tuple[str, ...]) -> RuleResult:
     """Reuse action-only classifications shared by large plans."""
+    from readtheplan.rules import RuleResult, action_explanation
 
     return RuleResult(
         risk=_risk_for_actions(actions),
