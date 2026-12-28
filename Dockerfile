@@ -1,4 +1,4 @@
-FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS builder
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS builder
 
 # Build the checked-out package and its runtime dependencies into a local
 # wheelhouse. The runtime stage never resolves readtheplan from PyPI.
@@ -6,7 +6,7 @@ COPY pyproject.toml README.md LICENSE /build/
 COPY src/ /build/src/
 RUN python -m pip wheel --no-cache-dir --wheel-dir /wheels /build
 
-FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS runtime
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS runtime
 
 LABEL org.opencontainers.image.title="readtheplan"
 LABEL org.opencontainers.image.description="Terraform plan risk analyzer — classifies changes as safe/review/dangerous/irreversible"
